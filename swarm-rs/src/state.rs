@@ -67,6 +67,7 @@ pub struct OtherCharState {
     pub name: String,
     pub gender: i8,
     pub type_pk: i8,
+    pub c_flag: i8,
     pub hp: i64,
     pub max_hp: i64,
     pub x: i16,
@@ -265,6 +266,9 @@ pub struct SessionState {
     pub c_flag: i8,
     pub is_fused: bool,
     pub transport_pending: bool,
+    pub transport_sent: bool,
+    pub transport_ready_at_ms: i64,
+    pub last_rx_cmd: i8,
     pub pet: PetState,
     pub clan_messages: Vec<ClanMsgEntry>,
 
@@ -292,6 +296,7 @@ pub struct SessionState {
     pub zones: Vec<ZoneEntry>,
     pub zones_updated_ms: i64,
     pub magic_tree: MagicTreeState,
+    pub capsule_maps: Option<Vec<(String, String)>>,
 
     // Task & UI overlays
     pub task: TaskState,
@@ -367,6 +372,9 @@ impl Default for SessionState {
             c_flag: 0,
             is_fused: false,
             transport_pending: false,
+            transport_sent: false,
+            transport_ready_at_ms: 0,
+            last_rx_cmd: 0,
             pet: PetState::default(),
             clan_messages: Vec::new(),
             skill_ids: Vec::new(),
@@ -390,6 +398,7 @@ impl Default for SessionState {
             zones: Vec::new(),
             zones_updated_ms: 0,
             magic_tree: MagicTreeState::default(),
+            capsule_maps: None,
             task: TaskState::default(),
             menu: None,
             popup_text: None,
@@ -419,8 +428,24 @@ impl Default for SessionState {
 }
 
 impl SessionState {
+    pub fn is_in_world_session(&self) -> bool {
+        self.phase == ScreenPhase::InWorld && !self.char_name.is_empty()
+    }
+
     pub fn in_world(&self) -> bool {
-        self.phase == ScreenPhase::InWorld && !self.char_name.is_empty() && !self.is_loading_map
+        self.is_in_world_session() && !self.is_loading_map
+    }
+
+    /// Return bag `index_ui` of Special Capsule (194) if present, else Normal Capsule (193).
+    pub fn find_capsule_bag_slot(&self) -> Option<i8> {
+        if let Some(it) = self.bag.iter().flatten().find(|it| it.template_id == 194 && it.quantity > 0) {
+            return Some(it.index_ui);
+        }
+        self.bag
+            .iter()
+            .flatten()
+            .find(|it| it.template_id == 193 && it.quantity > 0)
+            .map(|it| it.index_ui)
     }
 
     pub fn has_clan(&self) -> bool {

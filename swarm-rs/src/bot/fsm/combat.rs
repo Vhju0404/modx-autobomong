@@ -7,9 +7,10 @@ use crate::proto::tx;
 use crate::state::SessionState;
 use crate::text::fold_vi;
 use crate::world::graph::MapGraph;
-use crate::world::shared::SharedWorld;
+use crate::world::shared::{SharedWorld, SkillMeta};
+use crate::world::xmap::teleport_to;
 
-const BASIC_ATTACK_SKILLS: [i16; 8] = [0, 2, 4, 1, 3, 5, 9, 17];
+const BASIC_ATTACK_SKILLS: [i8; 8] = [0, 2, 4, 1, 3, 5, 9, 17];
 
 impl BotFsm {
     pub(super) fn handle_death(&mut self, st: &SessionState, now_ms: i64, out: &mut Vec<Packet>) -> bool {
@@ -95,12 +96,23 @@ impl BotFsm {
         false
     }
 
-    pub(super) fn consume_bean(&mut self, st: &SessionState, world: &Arc<SharedWorld>, now_ms: i64, out: &mut Vec<Packet>) {
-        if st.is_die || now_ms - self.bean_at < 2500 {
+    pub(super) fn should_eat_bean(is_self_drop_gold: bool, hp_pct: i32, mp_pct: i32, bean_pct: i32) -> bool {
+        let pct = if bean_pct > 0 { bean_pct } else { 20 };
+        if is_self_drop_gold {
+            return mp_pct <= 5;
+        }
+        hp_pct <= pct || mp_pct <= pct
+    }
+
+    pub(super) fn should_snap_floor(target_y: i16, floor_y: i16, range_y: i16) -> bool {
+        floor_y > 0 && (floor_y - target_y).abs() <= (range_y - 16).max(24)
+    }
+
+    pub(super) fn consume_bean(&mut self, st: &SessionState, world: &Arc<SharedWorld>, now_ms: i64, is_self_drop_gold: bool, out: &mut Vec<Packet>) {
+        if st.is_die || now_ms - self.bean_at < 10_000 {
             return;
         }
-        let pct = if self.profile.daily_bean_pct > 0 { self.profile.daily_bean_pct } else { 20 };
-        if st.hp_percent() <= pct || st.mp_percent() <= pct {
+        if Self::should_eat_bean(is_self_drop_gold, st.hp_percent(), st.mp_percent(), self.profile.daily_bean_pct) {
             if let Some(tid) = st.find_bean_template_id(world) {
                 self.bean_at = now_ms;
                 out.push(tx::use_item(0, 1, -1, tid));
@@ -108,7 +120,7 @@ impl BotFsm {
         }
     }
 
-    pub(super) fn perform_self_drop_hit(&mut self, st: &mut SessionState, now_ms: i64, why: &str, out: &mut Vec<Packet>) {
+    pub(super) fn perform_self_drop_hit(&mut self, st: &mut SessionState, world: &Arc<SharedWorld>, now_ms: i64, why: &str, out: &mut Vec<Packet>) {
         if !self.ensure_black_flag(st, now_ms, out) {
             self.set_state("QUEST", &format!("Bật cờ đen ({})", why));
             return;
@@ -132,11 +144,15 @@ impl BotFsm {
                 }
             }
         }
-        let skill = self.pick_skill(st);
-        if st.selected_skill_tpl != skill {
-            st.selected_skill_tpl = skill;
-            out.push(tx::select_skill(skill));
+        let Some(sk) = self.pick_ready_skill(st, world, now_ms) else {
+            return;
+        };
+        let tpl = sk.template_id as i16;
+        if st.selected_skill_tpl != tpl {
+            st.selected_skill_tpl = tpl;
+            out.push(tx::select_skill(tpl));
         }
+        st.skill_last_use_ms.insert(sk.skill_id, now_ms);
         self.hit_at = now_ms;
         self.pending_hit = true;
         self.hit_hp = st.hp;
@@ -144,62 +160,141 @@ impl BotFsm {
             self.gold_at_hit = st.xu;
         }
         out.push(tx::attack_char(st.char_id, 1));
+        let self_name = st.char_name.clone();
+        self.record_hit(st, now_ms, &self_name, &sk.name);
         self.set_state("QUEST", &format!("Nhả vàng ({}, lượt {})", why, self.deaths));
     }
 
-    pub(super) fn attack_mob(&mut self, st: &mut SessionState, m: &crate::state::MobState, now_ms: i64, out: &mut Vec<Packet>) {
-        if (st.cx - m.x).abs() > 75 || (st.cy - m.y).abs() > 75 {
-            if now_ms - self.move_at > 450 {
+    pub(super) fn attack_mob(&mut self, st: &mut SessionState, world: &Arc<SharedWorld>, m: &crate::state::MobState, now_ms: i64, out: &mut Vec<Packet>) {
+        let sk_opt = self.pick_ready_skill(st, world, now_ms);
+        let (rx, ry) = sk_opt
+            .as_ref()
+            .map(|s| ((s.dx * 3 / 2).max(70), (s.dy + 30).max(70)))
+            .unwrap_or((85, 85));
+        if (st.cx - m.x).abs() > rx || (st.cy - m.y).abs() > ry {
+            if now_ms - self.move_at > 65 {
                 self.move_at = now_ms;
-                st.cx = m.x;
-                st.cy = m.y;
-                out.push(tx::char_move(false, m.x, Some(m.y)));
+                let floor_y = st
+                    .map_grid
+                    .as_ref()
+                    .map(|g| g.find_floor_y(&st.tile_types, m.x, m.y))
+                    .unwrap_or(m.y);
+                let snap = Self::should_snap_floor(m.y, floor_y, ry);
+                teleport_to(st, m.x, m.y, snap, out);
             }
+            if (st.cx - m.x).abs() > rx || (st.cy - m.y).abs() > ry {
+                return;
+            }
+        }
+        let Some(sk) = sk_opt else {
+            return;
+        };
+        if now_ms - self.hit_at < 180 {
             return;
         }
-        if now_ms - self.hit_at < 350 {
-            return;
+        let tpl = sk.template_id as i16;
+        if st.selected_skill_tpl != tpl {
+            st.selected_skill_tpl = tpl;
+            out.push(tx::select_skill(tpl));
         }
-        let skill = self.pick_skill(st);
-        if st.selected_skill_tpl != skill {
-            st.selected_skill_tpl = skill;
-            out.push(tx::select_skill(skill));
-        }
+        st.skill_last_use_ms.insert(sk.skill_id, now_ms);
         self.hit_at = now_ms;
         let dir = if m.x >= st.cx { 1 } else { -1 };
         out.push(tx::attack_mob(m.mob_id, dir));
+        let mob_name = world.mob_name(m.template_id);
+        let target_label = if mob_name.is_empty() { self.q_mob_name.clone() } else { mob_name };
+        self.record_hit(st, now_ms, &target_label, &sk.name);
     }
 
-    pub(super) fn attack_char(&mut self, st: &mut SessionState, cid: i32, tx_x: i16, tx_y: i16, now_ms: i64, out: &mut Vec<Packet>) {
-        if (st.cx - tx_x).abs() > 75 || (st.cy - tx_y).abs() > 75 {
-            if now_ms - self.move_at > 450 {
+    pub(super) fn attack_char(&mut self, st: &mut SessionState, world: &Arc<SharedWorld>, cid: i32, cname: &str, tx_x: i16, tx_y: i16, now_ms: i64, out: &mut Vec<Packet>) {
+        let sk_opt = self.pick_ready_skill(st, world, now_ms);
+        let (rx, ry) = sk_opt
+            .as_ref()
+            .map(|s| ((s.dx * 3 / 2).max(70), (s.dy + 30).max(70)))
+            .unwrap_or((85, 85));
+        if (st.cx - tx_x).abs() > rx || (st.cy - tx_y).abs() > ry {
+            if now_ms - self.move_at > 65 {
                 self.move_at = now_ms;
-                st.cx = tx_x;
-                st.cy = tx_y;
-                out.push(tx::char_move(false, tx_x, Some(tx_y)));
+                let floor_y = st
+                    .map_grid
+                    .as_ref()
+                    .map(|g| g.find_floor_y(&st.tile_types, tx_x, tx_y))
+                    .unwrap_or(tx_y);
+                let snap = Self::should_snap_floor(tx_y, floor_y, ry);
+                teleport_to(st, tx_x, tx_y, snap, out);
             }
+            if (st.cx - tx_x).abs() > rx || (st.cy - tx_y).abs() > ry {
+                return;
+            }
+        }
+        let Some(sk) = sk_opt else {
+            return;
+        };
+        if now_ms - self.hit_at < 220 {
             return;
         }
-        if now_ms - self.hit_at < 450 {
-            return;
+        let tpl = sk.template_id as i16;
+        if st.selected_skill_tpl != tpl {
+            st.selected_skill_tpl = tpl;
+            out.push(tx::select_skill(tpl));
         }
-        let skill = self.pick_skill(st);
-        if st.selected_skill_tpl != skill {
-            st.selected_skill_tpl = skill;
-            out.push(tx::select_skill(skill));
-        }
+        st.skill_last_use_ms.insert(sk.skill_id, now_ms);
         self.hit_at = now_ms;
         let dir = if tx_x >= st.cx { 1 } else { -1 };
         out.push(tx::attack_char(cid, dir));
+        self.record_hit(st, now_ms, cname, &sk.name);
     }
 
-    fn pick_skill(&self, st: &SessionState) -> i16 {
-        for &id in &BASIC_ATTACK_SKILLS {
-            if st.skill_ids.contains(&id) {
-                return id;
+    fn pick_ready_skill(&self, st: &SessionState, world: &Arc<SharedWorld>, now_ms: i64) -> Option<SkillMeta> {
+        let meta = world.meta.read().ok()?;
+        if meta.skills.is_empty() {
+            let tpl = (st.gender.clamp(0, 2) * 2) as i8;
+            return Some(SkillMeta {
+                skill_id: tpl as i16,
+                template_id: tpl,
+                name: "Basic".into(),
+                skill_type: 1,
+                mana_use_type: 0,
+                mana_use: 0,
+                cooldown_ms: 350,
+                dx: 75,
+                dy: 75,
+                damage: 0,
+            });
+        }
+        let is_ready = |sk: &SkillMeta| -> bool {
+            let need_mp = if sk.mana_use_type == 1 {
+                st.mp_max * (sk.mana_use as i64) / 100
+            } else {
+                sk.mana_use as i64
+            };
+            if st.mp < need_mp {
+                return false;
+            }
+            let last = st.skill_last_use_ms.get(&sk.skill_id).copied().unwrap_or(i64::MIN / 2);
+            let cd = (sk.cooldown_ms as i64).max(180);
+            now_ms - last >= cd
+        };
+        for &want_tpl in &BASIC_ATTACK_SKILLS {
+            for &sid in &st.skill_ids {
+                if let Some(sk) = meta.skills.get(&sid) {
+                    if sk.template_id == want_tpl && is_ready(sk) {
+                        return Some(sk.clone());
+                    }
+                }
             }
         }
-        st.skill_ids.first().copied().unwrap_or(0)
+        for &sid in &st.skill_ids {
+            if let Some(sk) = meta.skills.get(&sid) {
+                if matches!(sk.template_id, 6 | 7 | 8 | 12 | 13 | 14 | 19 | 20 | 21 | 22 | 23) {
+                    continue;
+                }
+                if sk.skill_type != 2 && sk.skill_type != 3 && sk.skill_type != 4 && is_ready(sk) {
+                    return Some(sk.clone());
+                }
+            }
+        }
+        None
     }
 
     pub(super) fn try_pick_gold(&mut self, st: &mut SessionState, world: &Arc<SharedWorld>, now_ms: i64, allow_any: bool, out: &mut Vec<Packet>) -> bool {
@@ -228,14 +323,14 @@ impl BotFsm {
         let Some(it) = best else {
             return false;
         };
-        if (st.cx - it.x).abs() > 40 || (st.cy - it.y).abs() > 40 {
-            if now_ms - self.move_at > 450 {
+        if (st.cx - it.x).abs() > 48 || (st.cy - it.y).abs() > 48 {
+            if now_ms - self.move_at > 65 {
                 self.move_at = now_ms;
-                st.cx = it.x;
-                st.cy = it.y;
-                out.push(tx::char_move(false, it.x, Some(it.y)));
+                teleport_to(st, it.x, it.y, true, out);
             }
-            return true;
+            if (st.cx - it.x).abs() > 48 || (st.cy - it.y).abs() > 48 {
+                return true;
+            }
         }
         let tries = self.gold_try_count.entry(it.item_map_id).or_insert(0);
         *tries += 1;
@@ -246,6 +341,8 @@ impl BotFsm {
         self.gold_try_at.insert(it.item_map_id, now_ms);
         self.last_gold_item = it.item_map_id;
         self.last_gold_at = now_ms;
+        self.xu_at_pick = st.xu;
+        self.xu_pick_watch_at = now_ms;
         self.gold_picks += 1;
         out.push(tx::pick_item(it.item_map_id));
         true
@@ -268,14 +365,14 @@ impl BotFsm {
             self.spot_arrive = now_ms;
         }
         if zone >= 0 && st.zone_id != zone && !self.zone_give_up {
-            if now_ms - self.spot_arrive < 1500 {
+            if now_ms - self.spot_arrive < 500 {
                 return false;
             }
-            if self.zone_tries >= 4 && now_ms - self.zone_try_at > 15_000 {
+            if self.zone_tries >= 4 && now_ms - self.zone_try_at > 12_000 {
                 self.zone_give_up = true;
                 return false;
             }
-            if now_ms - self.zone_try_at >= 4500 {
+            if now_ms - self.zone_try_at >= 2500 {
                 self.zone_tries += 1;
                 self.zone_try_at = now_ms;
                 out.push(tx::request_change_zone(zone));
@@ -340,5 +437,51 @@ impl BotFsm {
         out.extend(self.nav.tick(st, graph, world, now_ms));
         self.set_state("BUFF", "Hết KI -> về nhà");
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bot::profile::FarmProfile;
+
+    #[test]
+    fn pick_ready_skill_resolves_skill_id_to_template_id() {
+        let world = Arc::new(SharedWorld {
+            assets_res_dir: std::path::PathBuf::new(),
+            info_blob: Vec::new(),
+            tile_sets: std::sync::RwLock::new(Default::default()),
+            map_grids: std::sync::RwLock::new(Default::default()),
+            meta: std::sync::RwLock::new(Default::default()),
+        });
+        {
+            let mut m = world.meta.write().unwrap();
+            m.skills.insert(114, SkillMeta {
+                skill_id: 114,
+                template_id: 4,
+                name: "Đấm Galick".into(),
+                skill_type: 1,
+                mana_use_type: 0,
+                mana_use: 10,
+                cooldown_ms: 400,
+                dx: 80,
+                dy: 80,
+                damage: 200,
+            });
+        }
+        let mut st = SessionState::default();
+        st.gender = 2;
+        st.mp = 500;
+        st.mp_max = 1000;
+        st.skill_ids = vec![114];
+        let fsm = BotFsm::new(FarmProfile::default());
+        let sk = fsm.pick_ready_skill(&st, &world, 1000).expect("must pick Galick");
+        assert_eq!(sk.template_id, 4);
+        assert_eq!(sk.skill_id, 114);
+        assert!(BotFsm::should_snap_floor(336, 336, 85));
+        assert!(!BotFsm::should_snap_floor(140, 336, 85));
+        assert!(BotFsm::should_eat_bean(false, 15, 80, 20));
+        assert!(!BotFsm::should_eat_bean(true, 15, 80, 20));
+        assert!(BotFsm::should_eat_bean(true, 15, 3, 20));
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::bot::mob_db::QuestKind;
@@ -70,6 +70,9 @@ pub struct BotFsm {
     pub helper_zone: i32,
     pub dispatch_peer: String,
     pub dispatch_clients: String,
+    pub target_mob: String,
+    pub active_skill: String,
+    hit_window_ms: VecDeque<i64>,
 
     state: DailyState,
     goal: NpcGoal,
@@ -86,6 +89,9 @@ pub struct BotFsm {
     cancel_burst: i32,
     complete: bool,
     last_log: String,
+    last_progress_text: String,
+    last_nav_fail_seen_ms: i64,
+    nav_fail_count: i32,
 
     q_map: u16,
     q_mob_tpl: Option<i16>,
@@ -132,6 +138,9 @@ pub struct BotFsm {
     gold_picks: i32,
     last_gold_item: i16,
     last_gold_at: i64,
+    xu_at_pick: i64,
+    xu_pick_watch_at: i64,
+    last_server_gold_prog_at: i64,
     gold_try_at: HashMap<i16, i64>,
     gold_block_at: HashMap<i16, i64>,
     gold_try_count: HashMap<i16, i32>,
@@ -151,6 +160,9 @@ pub struct BotFsm {
     thief_queue: Option<Vec<i8>>,
     thief_qi: usize,
     want_thief_zones: bool,
+    thief_stuck_id: i32,
+    thief_stuck_at: i64,
+    thief_stuck_block_until: i64,
 
     bean_at: i64,
     refill_going: bool,
@@ -194,6 +206,9 @@ impl BotFsm {
             helper_zone: -1,
             dispatch_peer: String::new(),
             dispatch_clients: String::new(),
+            target_mob: String::new(),
+            active_skill: String::new(),
+            hit_window_ms: VecDeque::new(),
             state: DailyState::Idle,
             goal: NpcGoal::Accept,
             open_at: 0,
@@ -209,6 +224,9 @@ impl BotFsm {
             cancel_burst: 0,
             complete: false,
             last_log: String::new(),
+            last_progress_text: String::new(),
+            last_nav_fail_seen_ms: 0,
+            nav_fail_count: 0,
             q_map: 0,
             q_mob_tpl: None,
             q_mob_name: String::new(),
@@ -251,6 +269,9 @@ impl BotFsm {
             gold_picks: 0,
             last_gold_item: -1,
             last_gold_at: 0,
+            xu_at_pick: -1,
+            xu_pick_watch_at: 0,
+            last_server_gold_prog_at: 0,
             gold_try_at: HashMap::new(),
             gold_block_at: HashMap::new(),
             gold_try_count: HashMap::new(),
@@ -268,6 +289,9 @@ impl BotFsm {
             thief_queue: None,
             thief_qi: 0,
             want_thief_zones: false,
+            thief_stuck_id: 0,
+            thief_stuck_at: 0,
+            thief_stuck_block_until: 0,
             bean_at: 0,
             refill_going: false,
             refill_enter_home_at: 0,
@@ -289,7 +313,7 @@ impl BotFsm {
         self.profile = p;
     }
 
-    pub fn sync_account_config(&mut self, role: i32, done_date: String) {
+    pub fn sync_account_config(&mut self, role: i32, done_date: String, done_count: i32, cancel_count: i32) {
         let nr = role.clamp(ROLE_QUEST, ROLE_CLONE);
         if nr != self.role {
             self.role = nr;
@@ -298,6 +322,12 @@ impl BotFsm {
             self.helper_ready = false;
         }
         self.done_day = done_date;
+        if done_count > self.done_count {
+            self.done_count = done_count;
+        }
+        if cancel_count > self.cancel_count {
+            self.cancel_count = cancel_count;
+        }
         if self.done_day.is_empty() && self.state == DailyState::DayDone {
             self.state = DailyState::Idle;
         }
@@ -343,6 +373,31 @@ impl BotFsm {
         }
     }
 
+    pub fn hits_per_min(&self, now_ms: i64) -> usize {
+        self.hit_window_ms
+            .iter()
+            .filter(|&&ts| now_ms - ts <= 60_000)
+            .count()
+    }
+
+    pub(super) fn record_hit(&mut self, st: &mut SessionState, now_ms: i64, target: &str, skill: &str) {
+        st.total_hits = st.total_hits.saturating_add(1);
+        self.hit_window_ms.push_back(now_ms);
+        while let Some(&front) = self.hit_window_ms.front() {
+            if now_ms - front > 60_000 {
+                self.hit_window_ms.pop_front();
+            } else {
+                break;
+            }
+        }
+        if !target.is_empty() {
+            self.target_mob = target.to_string();
+        }
+        if !skill.is_empty() {
+            self.active_skill = skill.to_string();
+        }
+    }
+
     fn next_rand_zone(&mut self) -> i8 {
         self.rng_seed = self.rng_seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (2 + ((self.rng_seed >> 33) % 13)) as i8
@@ -369,8 +424,17 @@ impl BotFsm {
             self.set_state("PAUSED", "Tạm dừng");
             return out;
         }
-        if !st.in_world() {
+        if !st.is_in_world_session() {
             self.set_state("LOGIN", "Đang vào game...");
+            return out;
+        }
+        if st.transport_pending {
+            let rem = ((st.transport_ready_at_ms - now_ms).max(0) + 999) / 1000;
+            self.set_state("TRAVEL", &format!("Đang bay tàu vũ trụ ({}s)...", rem));
+            return out;
+        }
+        if st.is_loading_map {
+            // Keep TRAVEL/QUEST status during brief map transition (no [LOGIN] flicker).
             return out;
         }
 
@@ -395,7 +459,7 @@ impl BotFsm {
         }
 
         // Drain server texts & handle zone list replies
-        self.drain_texts(st, now_ms, &mut out);
+        self.drain_texts(st, world, now_ms, &mut out);
         self.handle_zone_list(st, &mut out);
 
         if !self.profile.daily_enabled {
@@ -426,7 +490,12 @@ impl BotFsm {
         if self.handle_death(st, now_ms, &mut out) || self.is_resting_lag(now_ms) {
             return out;
         }
-        self.consume_bean(st, world, now_ms, &mut out);
+        let is_self_drop_gold = self.state == DailyState::DoQuest
+            && self.quest_kind == QuestKind::Gold
+            && !self.farm_gold
+            && (self.profile.daily_gold_way == 0 || self.fallback_self)
+            && st.map_id == self.spot_map;
+        self.consume_bean(st, world, now_ms, is_self_drop_gold, &mut out);
 
         if now_ms < self.backoff_until {
             let rem = (self.backoff_until - now_ms + 999) / 1000;
@@ -436,11 +505,27 @@ impl BotFsm {
 
         if self.nav.is_busy() {
             out.extend(self.nav.tick(st, graph, world, now_ms));
+            let nav_logs: Vec<String> = self.nav.pending_logs.drain(..).collect();
+            for line in nav_logs {
+                self.log_daily(line);
+            }
             self.set_state("TRAVEL", &format!("Bay tới Map {}", self.nav.target_map.unwrap_or(0)));
             return out;
         }
+        if self.nav.last_fail_ms > self.last_nav_fail_seen_ms {
+            self.last_nav_fail_seen_ms = self.nav.last_fail_ms;
+            if self.state == DailyState::DoQuest && self.nav.last_fail_goal == Some(self.q_map) {
+                self.nav_fail_count += 1;
+                if self.nav_fail_count >= 2 {
+                    self.nav_fail_count = 0;
+                    let qm = self.q_map;
+                    self.cancel_quest(now_ms, &format!("không đi tới được Map {}", qm));
+                    return out;
+                }
+            }
+        }
 
-        self.check_npc_stuck(now_ms);
+        self.check_npc_stuck(st, now_ms);
 
         match self.state {
             DailyState::Idle => self.start_talk(NpcGoal::Accept, now_ms),

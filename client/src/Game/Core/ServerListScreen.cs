@@ -780,7 +780,7 @@ public class ServerListScreen : mScreen, IActionListener
 		initCommand();
 		isWait = false;
 		GameCanvas.loginScr = null;
-		string text = Rms.loadRMSString(Rms.RMS_ResVersion);
+		string text = Rms.loadRMSString(Rms.ResVersionKey);
 		int num = ((text == null || !(text != string.Empty)) ? (-1) : int.Parse(text));
 		if (num > 0)
 		{
@@ -812,7 +812,7 @@ public class ServerListScreen : mScreen, IActionListener
 		initCommand();
 		isWait = false;
 		GameCanvas.loginScr = null;
-		string text = Rms.loadRMSString(Rms.RMS_ResVersion);
+		string text = Rms.loadRMSString(Rms.ResVersionKey);
 		int num = ((text == null || !(text != string.Empty)) ? (-1) : int.Parse(text));
 		if (num > 0)
 		{

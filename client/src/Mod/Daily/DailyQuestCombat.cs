@@ -77,11 +77,20 @@ namespace Mod.Daily
             return false;
         }
 
-        private void ConsumeDailyBean(Char me, long now)
+        public static bool ShouldEatBeanInTick(bool isSelfDropGold, int hpPct, int mpPct, int beanPct)
+        {
+            int pct = beanPct > 0 ? beanPct : 20;
+            if (isSelfDropGold) return mpPct <= 5;
+            return hpPct <= pct || mpPct <= pct;
+        }
+
+        public static bool ShouldSnapFloor(int targetY, int floorY, int rangeY)
+            => floorY > 0 && System.Math.Abs(floorY - targetY) <= System.Math.Max(24, rangeY - 16);
+
+        private void ConsumeDailyBean(Char me, long now, bool isSelfDropGold = false)
         {
             if (GameOps.IsDead || now - _beanAt < 2500L) return;
-            int pct = Profile.DailyBeanPct > 0 ? Profile.DailyBeanPct : 20;
-            if ((GameOps.HpPercent <= pct || GameOps.MpPercent <= pct) && GameOps.CanUseBeanNow())
+            if (ShouldEatBeanInTick(isSelfDropGold, GameOps.HpPercent, GameOps.MpPercent, Profile.DailyBeanPct) && GameOps.CanUseBeanNow())
             {
                 _beanAt = now;
                 GameOps.UseBean();
@@ -98,11 +107,12 @@ namespace Mod.Daily
                 else if (now - _hitAt < 2500L) return;
                 else { _pendingHit = false; if (++_noDmgHits >= 3) { TriggerLagRest(now, "3 đòn không tụt HP"); return; } }
             }
-            Skill s = ChooseAttackSkill(me, now);
+            long gameNow = mSystem.currentTimeMillis();
+            Skill s = ChooseAttackSkill(me, gameNow);
             if (s == null) return;
             _hitAt = now;
             if (me.myskill != s) { me.myskill = s; Service.gI().selectSkill(s.template.id); }
-            s.lastTimeUseThisSkill = now;
+            s.lastTimeUseThisSkill = gameNow;
             _pendingHit = true;
             _hitHp = me.cHP;
             if (_goldAtHit < 0) _goldAtHit = me.xu;
@@ -110,56 +120,78 @@ namespace Mod.Daily
             _targetVec.addElement(me);
             _emptyVec.removeAllElements();
             Service.gI().sendPlayerAttack(_emptyVec, _targetVec, 2);
+            RecordHit(now, me.cName ?? "Self", s.template?.name ?? "");
             SetNote("QUEST", "Nhả vàng (" + why + ", lượt " + _deaths + ")");
         }
 
         private void AttackMob(Char me, Mob m, long now)
         {
             if (me.isFreez || me.blindEff || me.sleepEff) return;
-            Skill s = ChooseAttackSkill(me, now);
-            int rx = s != null ? System.Math.Max(60, s.dx + 10) : 80;
-            int ry = s != null ? System.Math.Max(60, s.dy + 10) : 80;
+            long gameNow = mSystem.currentTimeMillis();
+            Skill s = ChooseAttackSkill(me, gameNow);
+            Skill rangeSkill = s ?? me.myskill;
+            int rx = rangeSkill != null ? System.Math.Max(70, rangeSkill.dx * 3 / 2) : 85;
+            int ry = rangeSkill != null ? System.Math.Max(70, rangeSkill.dy + 30) : 85;
             if (System.Math.Abs(me.cx - m.x) > rx || System.Math.Abs(me.cy - m.y) > ry)
             {
-                if (now - _moveAt > 450L) { _moveAt = now; GameOps.MoveTo(m.x, m.y, true); }
-                return;
+                if (now - _moveAt > 65L)
+                {
+                    _moveAt = now;
+                    bool snap = ShouldSnapFloor(m.y, GameOps.FindFloorY(m.x, m.y), ry);
+                    GameOps.TeleportTo(m.x, m.y, snapFloor: snap);
+                }
+                if (System.Math.Abs(me.cx - m.x) > rx || System.Math.Abs(me.cy - m.y) > ry)
+                    return;
             }
-            if (s == null || now - _hitAt < 350L) return;
+            if (s == null || now - _hitAt < 180L) return;
             _hitAt = now;
             me.cdir = m.x >= me.cx ? 1 : -1;
             me.mobFocus = m;
             if (me.myskill != s) { me.myskill = s; Service.gI().selectSkill(s.template.id); }
-            s.lastTimeUseThisSkill = now;
+            s.lastTimeUseThisSkill = gameNow;
             _targetVec.removeAllElements();
             _targetVec.addElement(m);
             _emptyVec.removeAllElements();
             Service.gI().sendPlayerAttack(_targetVec, _emptyVec, 1);
+            string mName = (Mob.arrMobTemplate != null && m.templateId >= 0 && m.templateId < Mob.arrMobTemplate.Length)
+                ? (Mob.arrMobTemplate[m.templateId]?.name ?? _qMobName)
+                : _qMobName;
+            RecordHit(now, mName, s.template?.name ?? "");
         }
 
         private void AttackChar(Char me, Char target, long now)
         {
             if (me.isFreez || me.blindEff || me.sleepEff) return;
-            Skill s = ChooseAttackSkill(me, now);
-            int rx = s != null ? System.Math.Max(60, s.dx + 10) : 80;
-            int ry = s != null ? System.Math.Max(60, s.dy + 10) : 80;
+            long gameNow = mSystem.currentTimeMillis();
+            Skill s = ChooseAttackSkill(me, gameNow);
+            Skill rangeSkill = s ?? me.myskill;
+            int rx = rangeSkill != null ? System.Math.Max(70, rangeSkill.dx * 3 / 2) : 85;
+            int ry = rangeSkill != null ? System.Math.Max(70, rangeSkill.dy + 30) : 85;
             if (System.Math.Abs(me.cx - target.cx) > rx || System.Math.Abs(me.cy - target.cy) > ry)
             {
-                if (now - _moveAt > 450L) { _moveAt = now; GameOps.MoveTo(target.cx, target.cy, true); }
-                return;
+                if (now - _moveAt > 65L)
+                {
+                    _moveAt = now;
+                    bool snap = ShouldSnapFloor(target.cy, GameOps.FindFloorY(target.cx, target.cy), ry);
+                    GameOps.TeleportTo(target.cx, target.cy, snapFloor: snap);
+                }
+                if (System.Math.Abs(me.cx - target.cx) > rx || System.Math.Abs(me.cy - target.cy) > ry)
+                    return;
             }
-            if (s == null || now - _hitAt < 450L) return;
+            if (s == null || now - _hitAt < 220L) return;
             _hitAt = now;
             me.cdir = target.cx >= me.cx ? 1 : -1;
             me.charFocus = target;
             if (me.myskill != s) { me.myskill = s; Service.gI().selectSkill(s.template.id); }
-            s.lastTimeUseThisSkill = now;
+            s.lastTimeUseThisSkill = gameNow;
             _targetVec.removeAllElements();
             _targetVec.addElement(target);
             _emptyVec.removeAllElements();
             Service.gI().sendPlayerAttack(_emptyVec, _targetVec, 2);
+            RecordHit(now, target.cName ?? "Target", s.template?.name ?? "");
         }
 
-        private Skill ChooseAttackSkill(Char me, long now)
+        private Skill ChooseAttackSkill(Char me, long gameNowMs)
         {
             if (me?.vSkill == null) return null;
             for (int k = 0; k < BasicAttackSkillIds.Length; k++)
@@ -168,17 +200,30 @@ namespace Mod.Daily
                 for (int i = 0; i < me.vSkill.size(); i++)
                 {
                     Skill s = me.vSkill.elementAt(i) as Skill;
-                    if (s?.template != null && s.template.id == id && me.cMP >= s.manaUse && now - s.lastTimeUseThisSkill >= System.Math.Max(400L, s.coolDown))
+                    if (s?.template != null && s.template.id == id && IsDailySkillReady(me, s, gameNowMs))
                         return s;
                 }
             }
             for (int i = 0; i < me.vSkill.size(); i++)
             {
                 Skill s = me.vSkill.elementAt(i) as Skill;
-                if (s?.template != null && s.template.type != 2 && s.template.type != 3 && s.template.type != 4 && me.cMP >= s.manaUse && now - s.lastTimeUseThisSkill >= System.Math.Max(400L, s.coolDown))
+                if (s?.template == null || s.template.type == 2 || s.template.type == 3 || s.template.type == 4) continue;
+                int tid = s.template.id;
+                if (tid == 6 || tid == 7 || tid == 8 || tid == 12 || tid == 13 || tid == 14 || tid == 19 || tid == 20 || tid == 21 || tid == 22 || tid == 23)
+                    continue;
+                if (IsDailySkillReady(me, s, gameNowMs))
                     return s;
             }
             return null;
+        }
+
+        private static bool IsDailySkillReady(Char me, Skill s, long gameNowMs)
+        {
+            if (s == null || s.paintCanNotUseSkill) return false;
+            long needMana = s.template.manaUseType == 1 ? (me.cMPFull * s.manaUse / 100L) : s.manaUse;
+            if (me.cMP < needMana) return false;
+            long cd = System.Math.Max(180L, (long)s.coolDown);
+            return gameNowMs - s.lastTimeUseThisSkill >= cd;
         }
 
         private bool TryPickGoldOnGround(Char me, long now, bool allowAnyOwner)
@@ -203,10 +248,11 @@ namespace Mod.Daily
             if (best == null) return false;
             int bx = best.xEnd != 0 ? best.xEnd : best.x;
             int by = best.yEnd != 0 ? best.yEnd : best.y;
-            if (System.Math.Abs(me.cx - bx) > 40 || System.Math.Abs(me.cy - by) > 40)
+            if (System.Math.Abs(me.cx - bx) > 48 || System.Math.Abs(me.cy - by) > 48)
             {
-                if (now - _moveAt > 450L) { _moveAt = now; GameOps.MoveTo(bx, by, true); }
-                return true;
+                if (now - _moveAt > 65L) { _moveAt = now; GameOps.TeleportTo(bx, by, snapFloor: true); }
+                if (System.Math.Abs(me.cx - bx) > 48 || System.Math.Abs(me.cy - by) > 48)
+                    return true;
             }
             _goldTryCount.TryGetValue(best.itemMapID, out int tries);
             if (++tries >= 5) { _goldTryCount.Remove(best.itemMapID); _goldBlockAt[best.itemMapID] = now; }
@@ -236,9 +282,9 @@ namespace Mod.Daily
             if (_spotArrive == 0) _spotArrive = now;
             if (zone >= 0 && TileMap.zoneID != zone && !_zoneGiveUp)
             {
-                if (now - _spotArrive < 1500L) return false;
-                if (_zoneTries >= 4 && now - _zoneTryAt > 15000L) { _zoneGiveUp = true; return false; }
-                if (now - _zoneTryAt >= 4500L)
+                if (now - _spotArrive < 500L) return false;
+                if (_zoneTries >= 4 && now - _zoneTryAt > 12000L) { _zoneGiveUp = true; return false; }
+                if (now - _zoneTryAt >= 2500L)
                 {
                     _zoneTries++;
                     _zoneTryAt = now;
@@ -251,7 +297,7 @@ namespace Mod.Daily
 
         private void GoMap(int map, long now)
         {
-            if (MapRouter.Instance.IsBusy || now - _goAt < 2500L || now - _mapEnteredAt < 1500L) return;
+            if (MapRouter.Instance.IsBusy || now - _goAt < 700L || now - _mapEnteredAt < 400L) return;
             _goAt = now;
             MapRouter.Instance.GoTo(map);
         }

@@ -48,6 +48,10 @@ namespace Mod.Core
         private int consecutiveFailures;
         private string lastReason = "";
         private bool createCharNotified;
+        private long resHandshakeAtMs;
+        private long resDownloadStartedAtMs;
+        private int resLastPercent = -1;
+        private long resLastProgressAtMs;
 
         public override string Name => "Core.SessionGuard";
         public SessionPhase Phase => phase;
@@ -65,6 +69,10 @@ namespace Mod.Core
             consecutiveFailures = 0;
             lastReason = "";
             createCharNotified = false;
+            resHandshakeAtMs = 0;
+            resDownloadStartedAtMs = 0;
+            resLastPercent = -1;
+            resLastProgressAtMs = 0;
         }
 
         /// <summary>
@@ -94,13 +102,19 @@ namespace Mod.Core
 
         /// <summary>
         /// Phân loại màn hình ngoài GameScr để SessionGuard không đá nhau với form 18+ (RegisterScreen),
-        /// màn tạo nhân vật (CreateCharScr) hoặc ô nhập liệu NPC trong game (ClientInput).
+        /// màn tạo nhân vật (CreateCharScr), màn tàu vũ trụ (TransportScr) hoặc ô nhập liệu NPC (ClientInput).
         /// </summary>
+        public static bool IsInWorldScreenState(bool isGameScr, bool isClientInput, bool hasLoadedChar, bool isLoadingMap, bool isConnected, bool isTransportScr = false)
+            => (isGameScr || isClientInput || isTransportScr) && hasLoadedChar && !isLoadingMap && isConnected;
+
         public static bool IsInWorldScreen(mScreen currentScreen, bool hasLoadedChar, bool isLoadingMap, bool isConnected)
         {
-            if (currentScreen == null || !hasLoadedChar || isLoadingMap) return false;
-            if (currentScreen == GameScr.instance) return true;
-            return isConnected && currentScreen is Assets.src.g.ClientInput;
+            if (currentScreen == null) return false;
+            return IsInWorldScreenState(
+                currentScreen == GameScr.instance,
+                currentScreen is Assets.src.g.ClientInput,
+                hasLoadedChar, isLoadingMap, isConnected,
+                currentScreen is TransportScr);
         }
 
         public static bool IsYieldLoginScreenType(Type screenType)
@@ -201,6 +215,10 @@ namespace Mod.Core
         public override void OnDisconnected(bool isMainSession)
         {
             if (!isMainSession || !IsAutomated) return;
+            resHandshakeAtMs = 0;
+            resDownloadStartedAtMs = 0;
+            resLastPercent = -1;
+            resLastProgressAtMs = 0;
             ModIpc.EmitSignal("DISCONNECTED", phase.ToString());
             if (phase != SessionPhase.Fatal && phase != SessionPhase.Maintenance)
                 ScheduleBackoff(Environment.TickCount64, "socket-lost");
@@ -220,6 +238,9 @@ namespace Mod.Core
             string f = ModConfig.Fold(raw);
             if (f.Length == 0) return NoticeKind.None;
 
+            if (f.Contains("tamkhoa"))
+                return NoticeKind.CooldownWait;
+
             if (f.Contains("saitaikhoan") || f.Contains("saimatkhau") || f.Contains("khongchinhxac")
                 || f.Contains("khongdung") || f.Contains("khongtontai")
                 || f.Contains("bikhoa") || f.Contains("vinhvien") || f.Contains("taikhoanbikhoa"))
@@ -229,8 +250,10 @@ namespace Mod.Core
             if (maint == MaintenanceNoticeKind.Active || maint == MaintenanceNoticeKind.Imminent)
                 return NoticeKind.Maintenance;
 
-            if (f.Contains("dangonline") || f.Contains("vuilongdoi") || f.Contains("ketnoilai")
-                || f.Contains("quanhieu") || f.Contains("thulai"))
+            if (f.Contains("dangonline") || f.Contains("vuilongdoi") || f.Contains("vuilongcho")
+                || f.Contains("xincho") || f.Contains("ketnoilai") || f.Contains("dangdangnhap")
+                || f.Contains("quanhieu") || f.Contains("thulai")
+                || (f.Contains("giay") && (f.Contains("cho") || f.Contains("doi") || f.Contains("sau"))))
                 return NoticeKind.CooldownWait;
 
             return NoticeKind.None;
@@ -276,6 +299,21 @@ namespace Mod.Core
             return found ? val : -1;
         }
 
+        public static int ParseWaitSeconds(string raw, int defaultSec = 32)
+        {
+            string f = ModConfig.Fold(raw);
+            int n = ExtractFirstNumber(raw);
+            if (n > 0)
+            {
+                if (f.Contains("gio") || f.Contains("tieng"))
+                    return System.Math.Clamp(n * 3600 + 30, 60, 7200);
+                if (f.Contains("phut"))
+                    return System.Math.Clamp(n * 60 + 15, 60, 3600);
+                return System.Math.Clamp(n + 3, 10, 180);
+            }
+            return System.Math.Clamp(defaultSec, 15, 180);
+        }
+
         public static int ComputeBackoffMs(int attempt, int seed = 0)
         {
             int capped = System.Math.Clamp(attempt, 1, 6);
@@ -306,9 +344,9 @@ namespace Mod.Core
             }
             if (kind == NoticeKind.CooldownWait)
             {
-                int cdMs = System.Math.Clamp(ModConfig.RelogCooldownSec, 5, 180) * 1000;
-                Transition(SessionPhase.Cooldown, nowMs, cdMs, raw);
-                ModHost.HudStatus = $"Cooldown {ModConfig.RelogCooldownSec}s";
+                int waitSec = ParseWaitSeconds(raw, ModConfig.RelogCooldownSec > 0 ? ModConfig.RelogCooldownSec : 32);
+                Transition(SessionPhase.Cooldown, nowMs, waitSec * 1000, raw);
+                ModHost.HudStatus = $"Chờ server {waitSec}s";
             }
         }
 
@@ -326,6 +364,24 @@ namespace Mod.Core
             Transition(SessionPhase.Backoff, nowMs, delay, reason);
         }
 
+        /// <summary>
+        /// Quyết định tại màn hình ServerListScreen khi đang ở chế độ hiện cửa sổ:
+        /// trả về 0 = sẵn sàng sang LoginScr, 1 = chờ máy chủ/đang tải dữ liệu, 2 = kích hoạt tải dữ liệu (perform(2)).
+        /// </summary>
+        public static int EvaluateResourceGate(
+            bool presentationActive, bool loadScreen, bool hasCachedResVersion,
+            bool isGetData, bool hasCmdDownload, long sinceHandshakeMs, long sinceProgressMs)
+        {
+            if (!presentationActive) return 0;
+            if (loadScreen && hasCachedResVersion && !isGetData) return 0;
+            if (isGetData)
+                return sinceProgressMs < 25000L ? 1 : 0;
+            if (hasCmdDownload) return 2;
+            if (!hasCachedResVersion && sinceHandshakeMs < 3500L) return 1;
+            if (!loadScreen && sinceHandshakeMs < 3500L) return 1;
+            return !hasCachedResVersion ? 2 : 0;
+        }
+
         private void DriveLoginStep(long nowMs)
         {
             if (GameCanvas.currentDialog != null)
@@ -337,26 +393,103 @@ namespace Mod.Core
                 return;
             }
 
+            if ((GameCanvas.currentScreen == GameScr.instance || GameCanvas.currentScreen is Assets.src.g.ClientInput)
+                && !Session_ME.gI().isConnected())
+            {
+                if (ActionGate.TryPass(ActionChannel.Login, nowMs))
+                {
+                    ModHost.HudStatus = "Mất kết nối -> đăng nhập lại...";
+                    if (GameCanvas.serverScreen == null) GameCanvas.serverScreen = new ServerListScreen();
+                    GameCanvas.instance?.doResetToLoginScr(GameCanvas.serverScreen);
+                }
+                return;
+            }
+
             if (GameCanvas.currentScreen is ServerListScreen)
             {
-                if (!ServerListScreen.isGetData && ActionGate.TryPass(ActionChannel.Login, nowMs))
+                ModHost.ApplyTargetServer();
+                if (!Session_ME.gI().isConnected())
                 {
-                    ModHost.ApplyTargetServer();
-                    if (!Session_ME.gI().isConnected())
+                    resHandshakeAtMs = 0;
+                    resDownloadStartedAtMs = 0;
+                    resLastPercent = -1;
+                    resLastProgressAtMs = 0;
+                    if (ActionGate.TryPass(ActionChannel.Login, nowMs))
                         ConnectTargetServerSafe();
-                    else if (Session_ME.HandshakeComplete && !Controller.isConnectOK)
+                    return;
+                }
+                if (!Session_ME.HandshakeComplete || Controller.isConnectOK)
+                    return;
+
+                if (resHandshakeAtMs == 0) resHandshakeAtMs = nowMs;
+                bool hasRes = !string.IsNullOrEmpty(Rms.loadRMSString(Rms.ResVersionKey));
+                if (ServerListScreen.isGetData)
+                {
+                    if (resDownloadStartedAtMs == 0)
                     {
-                        if (GameCanvas.loginScr == null) GameCanvas.loginScr = new LoginScr();
-                        GameCanvas.loginScr.switchToMe();
+                        resDownloadStartedAtMs = nowMs;
+                        resLastProgressAtMs = nowMs;
+                        resLastPercent = ServerListScreen.percent;
                     }
+                    else if (ServerListScreen.percent != resLastPercent)
+                    {
+                        resLastPercent = ServerListScreen.percent;
+                        resLastProgressAtMs = nowMs;
+                    }
+                }
+                else
+                {
+                    resDownloadStartedAtMs = 0;
+                    resLastPercent = -1;
+                    resLastProgressAtMs = nowMs;
+                }
+
+                long sinceHandshake = nowMs - resHandshakeAtMs;
+                long sinceProgress = resDownloadStartedAtMs > 0 ? (nowMs - resLastProgressAtMs) : 0;
+                int gate = EvaluateResourceGate(
+                    PresentationState.Active, ServerListScreen.loadScreen, hasRes,
+                    ServerListScreen.isGetData, ServerListScreen.cmdDownload != null,
+                    sinceHandshake, sinceProgress);
+
+                if (gate == 2)
+                {
+                    if (ActionGate.TryPass(ActionChannel.Login, nowMs))
+                    {
+                        resDownloadStartedAtMs = nowMs;
+                        resLastProgressAtMs = nowMs;
+                        resLastPercent = ServerListScreen.percent;
+                        ModHost.HudStatus = "Bắt đầu tải tài nguyên...";
+                        GameCanvas.serverScreen?.perform(2, null);
+                    }
+                    return;
+                }
+                if (gate == 1)
+                {
+                    ModHost.HudStatus = ServerListScreen.isGetData
+                        ? $"Đang tải dữ liệu ({ServerListScreen.percent}%)..."
+                        : "Kiểm tra tài nguyên...";
+                    return;
+                }
+
+                if (ActionGate.TryPass(ActionChannel.Login, nowMs))
+                {
+                    if (GameCanvas.loginScr == null) GameCanvas.loginScr = new LoginScr();
+                    GameCanvas.loginScr.switchToMe();
                 }
                 return;
             }
 
             if (GameCanvas.currentScreen is LoginScr login)
             {
-                if (phase == SessionPhase.Authenticating && nowMs - enteredPhaseAtMs < 12000)
+                if (phase == SessionPhase.Authenticating)
+                {
+                    if (nowMs - enteredPhaseAtMs < 15000)
+                        return;
+                    try { Session_ME.gI().close(); } catch { }
+                    ScheduleBackoff(nowMs, "auth-timeout");
+                    ModHost.HudStatus = "Đăng nhập quá hạn -> thử lại...";
                     return;
+                }
 
                 if (!ActionGate.TryPass(ActionChannel.Login, nowMs))
                     return;

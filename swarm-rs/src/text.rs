@@ -67,6 +67,22 @@ pub fn extract_first_number(s: &str) -> Option<i32> {
     if found { Some(val) } else { None }
 }
 
+/// Mirror `SessionGuard.ParseWaitSeconds`: parses `giờ`/`phút`/`giây` from server cooldown or temp-lock notices.
+pub fn parse_wait_seconds(raw: &str, default_secs: u64) -> u64 {
+    let f = fold_vi(raw);
+    if let Some(n) = extract_first_number(&f).filter(|&v| v > 0) {
+        let v = n as u64;
+        if f.contains("gio") || f.contains("tieng") {
+            return (v.saturating_mul(3600) + 30).clamp(60, 7200);
+        }
+        if f.contains("phut") {
+            return (v.saturating_mul(60) + 15).clamp(60, 3600);
+        }
+        return (v + 3).clamp(10, 180);
+    }
+    default_secs.clamp(15, 180)
+}
+
 /// Mirror `SessionGuard.ClassifyMaintenanceNotice`.
 pub fn classify_maintenance(raw: &str) -> MaintenanceKind {
     let f = fold_vi(raw);
@@ -186,5 +202,7 @@ mod tests {
         assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (9)"), CreateCharDialogAction::IpLimitReopen);
         assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (2)"), CreateCharDialogAction::DataSyncReopen);
         assert_eq!(classify_create_char_dialog("Tên nhân vật đã tồn tại"), CreateCharDialogAction::RetryName);
+        assert_eq!(parse_wait_seconds("Tài khoản này đã bị tạm khóa 7 phút.", 32), 435);
+        assert_eq!(parse_wait_seconds("Vui lòng chờ 30 giây", 32), 33);
     }
 }

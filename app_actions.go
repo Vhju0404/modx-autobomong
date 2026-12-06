@@ -218,8 +218,12 @@ func (a *App) ResetDefaultServers() ([]model.ServerConfig, error) {
 }
 
 func (a *App) SaveSettings(cfg model.AppSettings) error {
+	prev := a.store.GetSettings()
 	if err := a.store.SaveSettings(cfg); err != nil {
 		return err
+	}
+	if prev.WindowWidth != cfg.WindowWidth || prev.WindowHeight != cfg.WindowHeight {
+		go a.mgr.ArrangeAllWindows()
 	}
 	a.bumpAndEmitNow()
 	return nil

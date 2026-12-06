@@ -177,7 +177,20 @@ html, body {
 }
 .kpi-label { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.35px; }
 .kpi-val { font-size: 14px; font-weight: 700; margin-top: 1px; }
-.topbar-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.topbar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.topbar-select {
+  height: 32px;
+  padding: 0 8px;
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+.topbar-select:hover, .topbar-select:focus { border-color: rgba(245, 158, 11, 0.55); }
 
 .tab-container { flex: 1; overflow: hidden; position: relative; }
 .tab-pane { display: none; height: 100%; overflow: auto; padding: 10px 12px; }

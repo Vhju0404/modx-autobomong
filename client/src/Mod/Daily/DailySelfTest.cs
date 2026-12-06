@@ -29,6 +29,19 @@ namespace Mod.Daily
                 string sig = DailyBridge.ComputeSessionSig("acc_test_1");
                 check("Daily.SessionSigMatchesGo",
                     sig.Length == 16 && DailyBridge.ComputeSessionSig("acc_test_1") == sig);
+
+                string fLiveKill = DailyMobDb.FoldVietnamese("Bạn đã hạ 3/25 Lính tai dài");
+                long[] frLive = DailyMobDb.ParseFraction("Bạn đã hạ 3/25 Lính tai dài");
+                check("Daily.LiveKillProgressWithoutKeyword",
+                    DailyEngine.IsLiveProgressText(DailyMobDb.T_MOB, fLiveKill)
+                    && frLive != null && frLive[0] == 3 && frLive[1] == 25);
+
+                check("Daily.FlyingMobNoSnapAndSelfDropNoBean",
+                    DailyEngine.ShouldSnapFloor(336, 336, 85)
+                    && !DailyEngine.ShouldSnapFloor(140, 336, 85)
+                    && DailyEngine.ShouldEatBeanInTick(false, 15, 80, 20)
+                    && !DailyEngine.ShouldEatBeanInTick(true, 15, 80, 20)
+                    && DailyEngine.ShouldEatBeanInTick(true, 15, 3, 20));
             };
         }
     }

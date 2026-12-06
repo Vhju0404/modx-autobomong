@@ -3,7 +3,8 @@ use std::sync::Arc;
 use super::helpers::{find_level_menu, find_menu_kw, locked_map_reason};
 use super::{BotEvent, BotFsm, DailyState, NpcGoal, ROLE_QUEST};
 use crate::bot::mob_db::{
-    classify_quest, parse_fraction, parse_gold_need, parse_mob_from_text, pick_spot_map, QuestKind,
+    classify_quest, parse_fraction, parse_gold_need, parse_mob_from_text_with_meta,
+    parse_picked_gold, parse_target_count, pick_spot_map, QuestKind,
 };
 use crate::proto::codec::Packet;
 use crate::proto::tx;
@@ -11,16 +12,17 @@ use crate::state::SessionState;
 use crate::text::fold_vi;
 use crate::world::graph::MapGraph;
 use crate::world::shared::SharedWorld;
+use crate::world::xmap::teleport_to;
 
 impl BotFsm {
-    pub(super) fn drain_texts(&mut self, st: &mut SessionState, now_ms: i64, out: &mut Vec<Packet>) {
+    pub(super) fn drain_texts(&mut self, st: &mut SessionState, world: &Arc<SharedWorld>, now_ms: i64, out: &mut Vec<Packet>) {
         let msgs: Vec<String> = st.pending_dialog_queue.drain(..).chain(st.pending_info_queue.drain(..)).collect();
         for raw in msgs {
-            self.handle_text(st, &raw, now_ms, out);
+            self.handle_text(st, world, &raw, now_ms, out);
         }
     }
 
-    pub(super) fn handle_text(&mut self, st: &SessionState, raw: &str, now_ms: i64, out: &mut Vec<Packet>) {
+    pub(super) fn handle_text(&mut self, st: &SessionState, world: &Arc<SharedWorld>, raw: &str, now_ms: i64, out: &mut Vec<Packet>) {
         let f = fold_vi(raw);
         if f.is_empty() {
             return;
@@ -42,9 +44,37 @@ impl BotFsm {
         }
         // Progress text check
         if let Some((a, b)) = parse_fraction(raw) {
-            if f.contains("nhiemvuhangngay") || f.contains("bomong") || (self.state == DailyState::DoQuest && (f.contains("ha") || f.contains("vang") || f.contains("nguoi"))) {
+            if b > 0 && (f.contains("nhiemvu") || f.contains("bomong")
+                || (self.state == DailyState::DoQuest
+                    && (f.contains("ha") || f.contains("tieudiet") || f.contains("danhbai") || f.contains("quai") || f.contains("vang") || f.contains("nguoi") || f.contains("trom"))))
+            {
                 self.prog_done = a;
                 self.prog_need = b;
+                self.last_server_gold_prog_at = now_ms;
+                let trimmed = raw.replace(['\r', '\n'], " ").trim().to_string();
+                if !trimmed.is_empty() && trimmed != self.last_progress_text {
+                    self.last_progress_text = trimmed.clone();
+                    self.log_daily(format!("Tiến độ: {}", trimmed));
+                }
+                if self.state == DailyState::DoQuest && a >= b {
+                    self.complete = true;
+                    self.leave_quest();
+                    self.start_talk(NpcGoal::Claim, now_ms);
+                    return;
+                }
+            }
+        }
+        if self.state == DailyState::DoQuest && self.quest_kind == QuestKind::Gold && f.contains("vang") {
+            if let Some(v) = parse_picked_gold(&f) {
+                if self.prog_need <= 0 && self.quest_need > 0 {
+                    self.prog_need = self.quest_need;
+                }
+                self.prog_done = if self.prog_need > 0 {
+                    self.prog_need.min(self.prog_done + v)
+                } else {
+                    self.prog_done + v
+                };
+                self.last_server_gold_prog_at = now_ms;
             }
         }
         if (f.contains("hetnhiemvu") || f.contains("hetluotnhiemvu") || f.contains("hetluotnhan"))
@@ -103,11 +133,11 @@ impl BotFsm {
             return;
         }
         if f.contains("thoigiannhannhiemvu") || f.contains("nhiemvucapdo") || f.contains("nhiemvucuaban") || f.contains("danglamnhiemvu") || f.contains("diadiem") || f.contains("antrom") || f.contains("hanguoi") || f.contains("danhbai") || f.contains("nhatvang") {
-            self.on_quest_text(st, raw, &f, now_ms);
+            self.on_quest_text(st, world, raw, &f, now_ms);
         }
     }
 
-    fn on_quest_text(&mut self, st: &SessionState, raw: &str, f: &str, now_ms: i64) {
+    fn on_quest_text(&mut self, st: &SessionState, world: &Arc<SharedWorld>, raw: &str, f: &str, now_ms: i64) {
         if self.state == DailyState::Npc && self.goal == NpcGoal::Cancel {
             return;
         }
@@ -140,7 +170,7 @@ impl BotFsm {
             self.cancel_quest(now_ms, "loại đã tắt");
             return;
         }
-        if !self.setup_quest(st, kind, raw, f, now_ms) {
+        if !self.setup_quest(st, world, kind, raw, f, now_ms) {
             return;
         }
         if let Some((a, b)) = parse_fraction(raw) {
@@ -149,13 +179,16 @@ impl BotFsm {
         } else if kind == QuestKind::Gold && self.quest_need > 0 {
             self.prog_done = 0;
             self.prog_need = self.quest_need;
+        } else if let Some(need) = parse_target_count(f) {
+            self.prog_done = 0;
+            self.prog_need = need;
         }
         self.state = DailyState::DoQuest;
         let summary = self.quest_summary.clone();
         self.log_daily(format!("Bắt đầu: {}", summary));
     }
 
-    fn setup_quest(&mut self, st: &SessionState, kind: QuestKind, raw: &str, f: &str, now_ms: i64) -> bool {
+    fn setup_quest(&mut self, st: &SessionState, world: &Arc<SharedWorld>, kind: QuestKind, raw: &str, f: &str, now_ms: i64) -> bool {
         self.leave_quest();
         self.wait_tries = 0;
         self.deaths = 0;
@@ -167,7 +200,12 @@ impl BotFsm {
 
         match kind {
             QuestKind::Mob => {
-                let Some((mid, tid, name)) = parse_mob_from_text(raw) else {
+                let (map_names, mob_meta) = world
+                    .meta
+                    .read()
+                    .map(|m| (m.map_names.clone(), m.mobs.clone()))
+                    .unwrap_or_default();
+                let Some((mid, tid, name)) = parse_mob_from_text_with_meta(raw, &map_names, &mob_meta) else {
                     if f.contains("nguoi") && self.is_quest_enabled(QuestKind::Kill) {
                         self.quest_kind = QuestKind::Kill;
                         self.quest_summary = "Hạ người: đánh acc clone".into();
@@ -246,20 +284,18 @@ impl BotFsm {
             return;
         };
         if (st.cx - npc.x).abs() > 60 || (st.cy - npc.y).abs() > 60 {
-            if now_ms - self.move_at > 500 {
+            if now_ms - self.move_at > 65 {
                 self.move_at = now_ms;
-                st.cx = npc.x;
-                st.cy = npc.y;
-                out.push(tx::char_move(false, npc.x, Some(npc.y)));
+                teleport_to(st, npc.x, npc.y, true, out);
             }
             self.set_state("QUEST", "Lại gần Bò Mộng...");
             return;
         }
         let Some(menu) = st.menu.clone() else {
-            if now_ms - self.pick_at < 2000 {
+            if now_ms - self.pick_at < 950 {
                 return;
             }
-            if now_ms - self.open_at > 3500 {
+            if now_ms - self.open_at > 1800 {
                 if self.opens >= 5 {
                     self.talk_fail(now_ms, "Bò Mộng không mở menu");
                     return;
@@ -272,7 +308,7 @@ impl BotFsm {
             self.set_state("QUEST", "Nói chuyện Bò Mộng...");
             return;
         };
-        if now_ms - self.pick_at < 800 {
+        if now_ms - self.pick_at < 380 {
             return;
         }
         let caps: Vec<String> = menu.options.iter().map(|s| fold_vi(s)).collect();
@@ -281,6 +317,7 @@ impl BotFsm {
         let lvl = find_level_menu(&caps, self.profile.daily_level);
         let detail = find_menu_kw(&caps, "chitietnhiemvu");
         let daily_menu = find_menu_kw(&caps, "nhiemvuhangngay").or_else(|| find_menu_kw(&caps, "hangngay"));
+        let confirm = find_menu_kw(&caps, "dongy").or_else(|| find_menu_kw(&caps, "ok"));
 
         let choice = match self.goal {
             NpcGoal::Cancel => {
@@ -291,6 +328,8 @@ impl BotFsm {
                     self.complete = false;
                     self.goal = NpcGoal::Accept;
                     Some((i, if detail.is_some() { 4 } else { 3 }))
+                } else if let Some(i) = confirm {
+                    Some((i, 6))
                 } else { None }
             }
             NpcGoal::Accept | NpcGoal::Claim => {
@@ -313,7 +352,7 @@ impl BotFsm {
         };
 
         if menu.use_cmd22 {
-            out.push(tx::menu(npc_id as i8, 0, idx as i8));
+            out.push(tx::menu(npc_id as i8, idx as i8, 0));
         } else {
             out.push(tx::confirm_menu(npc_id, idx as i8));
         }

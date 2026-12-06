@@ -104,8 +104,19 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 	rt.DailyNeed = t.DailyNeed
 	rt.DailyReady = t.DailyReady
 	rt.DailySpot = t.DailySpot
-	rt.DailyDoneCount = t.DailyDoneCount
-	rt.DailyCancelCount = t.DailyCancelCount
+	todayStr := time.Now().Format("2006-01-02")
+	if rt.DailyCountDay != todayStr {
+		rt.DailyCountDay = todayStr
+		rt.DailyDoneCount = t.DailyDoneCount
+		rt.DailyCancelCount = t.DailyCancelCount
+	} else {
+		if t.DailyDoneCount > rt.DailyDoneCount {
+			rt.DailyDoneCount = t.DailyDoneCount
+		}
+		if t.DailyCancelCount > rt.DailyCancelCount {
+			rt.DailyCancelCount = t.DailyCancelCount
+		}
+	}
 	rt.DailyDoneDay = t.DailyDoneDay
 	rt.DailyProgDone = t.DailyProgDone
 	rt.DailyProgNeed = t.DailyProgNeed
@@ -267,8 +278,11 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 		m.mu.Lock()
 		rt := m.getOrCreateRuntimeLocked(accountID)
 		rt.LastHeartbeat = model.NowUnixMs()
-		if e.Message != "" && rt.FSMState == "LOGIN" {
-			rt.StatusText = e.Message
+		if rt.FSMState != "DONE" && rt.FSMState != "ERROR" {
+			rt.FSMState = "LOGIN"
+			if e.Message != "" {
+				rt.StatusText = e.Message
+			}
 		}
 		m.mu.Unlock()
 	case "title_acquired":

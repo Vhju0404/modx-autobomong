@@ -212,7 +212,9 @@ namespace Mod.Daily
                     {
                         int role = data.TryGetProperty("daily_role", out var rEl) && rEl.TryGetInt32(out int rv) ? rv : engine.Role;
                         string doneDay = data.TryGetProperty("daily_done_date", out var dEl) && dEl.ValueKind == JsonValueKind.String ? (dEl.GetString() ?? "") : "";
-                        engine.SyncAccountConfig(role, doneDay);
+                        int doneCnt = data.TryGetProperty("daily_done_count", out var dcEl) && dcEl.TryGetInt32(out int dcv) ? dcv : -1;
+                        int cancelCnt = data.TryGetProperty("daily_cancel_count", out var ccEl) && ccEl.TryGetInt32(out int ccv) ? ccv : -1;
+                        engine.SyncAccountConfig(role, doneDay, doneCnt, cancelCnt);
                     }
                     break;
                 case "daily_dispatch":
@@ -258,6 +260,14 @@ namespace Mod.Daily
                 case "trim_memory":
                     try { GC.Collect(); } catch { }
                     break;
+                case "resize":
+                    if (data.ValueKind == JsonValueKind.Object)
+                    {
+                        int rw = data.TryGetProperty("width", out var wEl) && wEl.TryGetInt32(out int wv) ? wv : 0;
+                        int rh = data.TryGetProperty("height", out var hEl) && hEl.TryGetInt32(out int hv) ? hv : 0;
+                        if (rw > 0 && rh > 0) host?.ResizeWindow(rw, rh, isOuterSize: true);
+                    }
+                    break;
                 case "exit":
                     Environment.Exit(0);
                     break;
@@ -268,7 +278,7 @@ namespace Mod.Daily
         {
             if (!_connected) return;
             Char me = GameOps.Me;
-            if (!GameOps.InGame || me == null)
+            if (!GameOps.IsInWorldSession || me == null)
             {
                 if (nowMs - _lastLoginHbMs >= 3000)
                 {
@@ -277,11 +287,14 @@ namespace Mod.Daily
                 }
                 return;
             }
+            if (Char.isLoadingMap) return;
 
             string fsm = engine.FsmLabel;
             string status = engine.StatusNote;
-            string sig = $"{me.charID}|{TileMap.mapID}|{TileMap.zoneID}|{me.cHP}|{me.xu}|{fsm}|{status}|{engine.DoneCount}|{engine.CancelCount}|{engine.ProgDone}/{engine.ProgNeed}|{engine.NeedRole}|{engine.HelperReady}|{engine.SpotTag}";
+            int hpm = engine.GetHitsPerMin(nowMs);
+            string sig = $"{me.charID}|{TileMap.mapID}|{TileMap.zoneID}|{me.cHP}|{me.xu}|{fsm}|{status}|{engine.DoneCount}|{engine.CancelCount}|{engine.ProgDone}/{engine.ProgNeed}|{engine.NeedRole}|{engine.HelperReady}|{engine.SpotTag}|{engine.TotalHits}";
             if (sig == _lastSig && nowMs - _lastTelemMs < 2500) return;
+            if (nowMs - _lastTelemMs < 350 && fsm == "QUEST") return;
             _lastSig = sig;
             _lastTelemMs = nowMs;
 
@@ -328,6 +341,10 @@ namespace Mod.Daily
                 w.WriteNumber("box_max", boxMax);
                 w.WriteString("fsm_state", fsm);
                 w.WriteString("status_text", status);
+                w.WriteNumber("hits_per_min", hpm);
+                w.WriteNumber("total_hits", engine.TotalHits);
+                w.WriteString("target_mob", engine.TargetMob ?? "");
+                w.WriteString("active_skill", engine.ActiveSkill ?? "");
                 w.WriteBoolean("paused", ModConfig.Paused);
                 w.WriteBoolean("black_screen", EcoRender.Mode == EcoMode.Blackout);
                 w.WriteNumber("daily_role", engine.Role);

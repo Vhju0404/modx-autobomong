@@ -542,13 +542,13 @@ public class Controller : IMessageHandler
 			}
 			case -92:
 				mSystem.clientType = msg.reader().readByte();
-				if (Rms.loadRMSString(Rms.RMS_ResVersion) != null)
+				if (Rms.loadRMSString(Rms.ResVersionKey) != null)
 				{
 					Rms.clearAll();
 				}
 				Rms.saveRMSInt(Rms.RMS_clienttype, mSystem.clientType);
 				Rms.saveRMSInt(Rms.RMS_lastZoomlevel, mGraphics.zoomLevel);
-				if (Rms.loadRMSString(Rms.RMS_ResVersion) == null)
+				if (Rms.loadRMSString(Rms.ResVersionKey) == null)
 				{
 					GameCanvas.startOK(mResources.plsRestartGame, 8885, null);
 				}
@@ -1233,7 +1233,7 @@ public class Controller : IMessageHandler
 				{
 					int num22 = msg.reader().readInt();
 					Res.outz("3>GET_IMAGE_SOURCE serverVersion = " + num22);
-					string text2 = Rms.loadRMSString(Rms.RMS_ResVersion);
+					string text2 = Rms.loadRMSString(Rms.ResVersionKey);
 					int num23 = ((text2 == null || !(text2 != string.Empty)) ? (-1) : int.Parse(text2));
 					Res.outz("4>>>GET_IMAGE_SOURCE: version>> " + text2 + " <> " + num23 + "!=" + num22);
 					if (num23 == -1 || num23 != num22)
@@ -1308,11 +1308,16 @@ public class Controller : IMessageHandler
 					isLoadingData = false;
 					int num25 = msg.reader().readInt();
 					Res.outz(">>>GET_IMAGE_SOURCE: lastVersion>> " + num25);
-					if (!PresentationState.ResourceBatchIncomplete) Rms.saveRMSString(Rms.RMS_ResVersion, num25 + string.Empty);
+					if (!PresentationState.ResourceBatchIncomplete)
+					{
+						Rms.saveRMSString(Rms.ResVersionKey, num25 + string.Empty);
+						Rms.saveRMSString(Rms.RMS_ResVersion, num25 + string.Empty);
+					}
 					Service.gI().getResource(3, null);
 					GameCanvas.endDlg();
 					SplashScr.imgLogo = null;
 					ServerListScreen.bigOk = true;
+					ServerListScreen.isGetData = false;
 					ServerListScreen.loadScreen = true;
 					GameScr.gI().loadGameScr();
 					GameScr.isLoadAllData = false;

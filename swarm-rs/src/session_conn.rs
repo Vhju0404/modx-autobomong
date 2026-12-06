@@ -236,8 +236,8 @@ pub fn apply_server_cmd(cmd: HubCommand, fsm: &mut BotFsm, _bridge: Option<&HubB
         HubCommand::ProfileUpdate(profile) => {
             fsm.apply_profile(profile);
         }
-        HubCommand::DailyAccountSync { role, done_date } => {
-            fsm.sync_account_config(role, done_date);
+        HubCommand::DailyAccountSync { role, done_date, done_count, cancel_count } => {
+            fsm.sync_account_config(role, done_date, done_count, cancel_count);
         }
         HubCommand::DailyDispatch { peer, clients } => {
             fsm.set_dispatch(peer, clients);

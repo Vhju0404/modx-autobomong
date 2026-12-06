@@ -132,25 +132,102 @@ pub fn classify_quest(folded: &str) -> QuestKind {
     QuestKind::None
 }
 
-pub fn parse_mob_from_text(raw: &str) -> Option<(u16, i16, String)> {
+pub fn parse_mob_from_text(raw: &str, tile_map_names: &[String]) -> Option<(u16, i16, String)> {
+    parse_mob_from_text_with_meta(raw, tile_map_names, &std::collections::HashMap::new())
+}
+
+pub fn parse_mob_from_text_with_meta(
+    raw: &str,
+    tile_map_names: &[String],
+    mob_meta: &std::collections::HashMap<i16, crate::world::shared::MobTemplateMeta>,
+) -> Option<(u16, i16, String)> {
+    let low = raw.to_lowercase();
     let mut f = fold_vi(raw);
     if let Some(cut) = f.find("phanthuong") {
         f.truncate(cut);
     }
-    let mob_part = match f.find("diadiem") {
-        Some(idx) => &f[..idx],
-        None => f.as_str(),
+    let (mob_part, map_part) = if let Some(idx) = f.find("diadiem") {
+        (f[..idx].to_string(), f[idx + 7..].to_string())
+    } else if let Some(tai_pos) = low.find(" tại ").or_else(|| low.find(" tai ")) {
+        let m_raw = &raw[..tai_pos];
+        let after = &raw[tai_pos..];
+        let after_skip = after
+            .strip_prefix(" tại ")
+            .or_else(|| after.strip_prefix(" tai "))
+            .unwrap_or(after);
+        let mut mp = fold_vi(after_skip);
+        if let Some(c) = mp.find("phanthuong") {
+            mp.truncate(c);
+        }
+        (fold_vi(m_raw), mp)
+    } else {
+        (f.clone(), String::new())
     };
+
     let mut best_len = 0usize;
-    let mut best: Option<&MobDbEntry> = None;
-    for e in MOB_DB {
-        let nf = fold_vi(e.name);
-        if mob_part.contains(&nf) && nf.len() > best_len {
+    let mut best_tpl: Option<(i16, String, Option<u16>)> = None;
+    for (&tid, m) in mob_meta {
+        let nf = fold_vi(&m.name);
+        if nf.len() >= 2 && mob_part.contains(&nf) && nf.len() > best_len {
             best_len = nf.len();
-            best = Some(e);
+            best_tpl = Some((tid, m.name.trim().to_string(), None));
         }
     }
-    best.map(|e| (e.map_id, e.template_id, e.name.to_string()))
+    for e in MOB_DB {
+        let nf = fold_vi(e.name);
+        if mob_part.contains(&nf) && nf.len() >= best_len {
+            best_len = nf.len();
+            best_tpl = Some((e.template_id, e.name.to_string(), Some(e.map_id)));
+        }
+    }
+    let (tid, name, db_map) = best_tpl?;
+
+    let mut resolved_map = db_map;
+    if !map_part.is_empty() && !tile_map_names.is_empty() {
+        let mut best_map_len = 0usize;
+        for (idx, mname) in tile_map_names.iter().enumerate() {
+            let mf = fold_vi(mname);
+            if mf.len() >= 3 && map_part.contains(&mf) && mf.len() > best_map_len {
+                best_map_len = mf.len();
+                resolved_map = Some(idx as u16);
+            }
+        }
+    }
+    Some((resolved_map?, tid, name))
+}
+
+pub fn parse_target_count(folded: &str) -> Option<i64> {
+    for kw in ["tieudiet", "danhbai", "giet", "ha"] {
+        if let Some(pos) = folded.find(kw) {
+            let rest = &folded[pos + kw.len()..];
+            let digits: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+                .filter(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(n) = digits.parse::<i64>() {
+                if n > 0 && n <= 100_000 {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_picked_gold(folded: &str) -> Option<i64> {
+    if folded.contains("phanthuong") || folded.contains("mat") || folded.contains("roi") {
+        return None;
+    }
+    for kw in ["nhanduoc", "nhatduoc", "duoc"] {
+        if let Some(pos) = folded.find(kw) {
+            let v = parse_gold_need(&folded[pos + kw.len()..]);
+            if v > 0 {
+                return Some(v);
+            }
+        }
+    }
+    None
 }
 
 pub fn parse_gold_need(folded: &str) -> i64 {
@@ -302,9 +379,16 @@ mod tests {
 
     #[test]
     fn parses_mob_gold_and_fraction() {
-        let (mid, tid, name) = parse_mob_from_text("Hạ 72 Khủng long mẹ. Địa điểm: Thung lũng tre").unwrap();
+        let mut maps = vec![String::new(); 80];
+        maps[2] = "Thung lũng tre".into();
+        maps[74] = "Đồi cây Fide".into();
+        maps[76] = "Núi đá".into();
+        let (mid, tid, name) = parse_mob_from_text("Hạ 72 Khủng long mẹ. Địa điểm: Thung lũng tre", &maps).unwrap();
         assert_eq!((mid, tid), (2, 4));
         assert_eq!(name, "Khủng long mẹ");
+        let (mid2, tid2, name2) = parse_mob_from_text("Nhiệm vụ hàng ngày: Hạ 0/25 Lính tai dài tại Đồi cây Fide", &maps).unwrap();
+        assert_eq!((mid2, tid2), (74, 52));
+        assert_eq!(name2, "Lính tai dài");
         assert_eq!(parse_gold_need(&fold_vi("Nhặt 1.430.000 vàng. Phần thưởng 2 ngọc")), 1_430_000);
         assert_eq!(parse_fraction("Hạ được 13/72 Khủng long mẹ (18%)"), Some((13, 72)));
         assert_eq!(parse_zone_range_list("0-2, 7"), vec![0, 1, 2, 7]);

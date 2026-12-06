@@ -104,11 +104,19 @@ async fn run_session_inner(
         if last_login_hb_at.elapsed() >= Duration::from_secs(10) {
             last_login_hb_at = Instant::now();
             if let Some(b) = bridge.as_ref() {
-                b.send_telemetry(&SessionState::default(), &fsm, &world);
+                b.send_telemetry(&SessionState::default(), &fsm, &world, now_ms());
             }
         }
 
-        let mut conn = match LiveConn::connect_and_handshake(&active_proxy, &cfg.server, &world.info_blob).await {
+        let connect_res = if let Some(rx_s) = stop_rx.as_mut() {
+            tokio::select! {
+                _ = rx_s => return SessionOutcome::StoppedByControl,
+                r = LiveConn::connect_and_handshake(&active_proxy, &cfg.server, &world.info_blob) => r,
+            }
+        } else {
+            LiveConn::connect_and_handshake(&active_proxy, &cfg.server, &world.info_blob).await
+        };
+        let mut conn = match connect_res {
             Ok(c) => {
                 conn_err_streak = 0;
                 c
@@ -127,7 +135,7 @@ async fn run_session_inner(
                     let short = format!("Chờ proxy ({}, thử lại {}s)", e.kind(), wait_dur.as_secs());
                     fsm.set_state("CONNECTING", &short);
                     if let Some(b) = bridge.as_ref() {
-                        b.send_telemetry(&SessionState::default(), &fsm, &world);
+                        b.send_telemetry(&SessionState::default(), &fsm, &world, now_ms());
                     }
                 }
                 sleep(wait_dur).await;
@@ -189,7 +197,7 @@ async fn run_session_inner(
                 }
             }
 
-            match conn.recv_timeout(Duration::from_millis(120)).await {
+            match conn.recv_timeout(Duration::from_millis(65)).await {
                 Ok(Some(pkt)) => {
                     last_rx_at = Instant::now();
                     let replies = rx::handle_packet(&pkt, &mut st, &world, now_ms());
@@ -228,7 +236,41 @@ async fn run_session_inner(
                 }
             }
 
-            if st.phase != ScreenPhase::InWorld && last_rx_at.elapsed() >= Duration::from_secs(18) {
+            if st.transport_pending {
+                let tnow = now_ms();
+                if !st.transport_sent && tnow >= st.transport_ready_at_ms {
+                    st.transport_sent = true;
+                    last_rx_at = Instant::now();
+                    if conn.send(&tx::transport_now()).await.is_err() {
+                        need_reconnect_delay = Some(Duration::from_secs(4));
+                        break;
+                    }
+                    fsm.set_state("TRAVEL", "Đang hạ cánh tàu vũ trụ...");
+                    if let Some(b) = bridge.as_ref() {
+                        b.send_telemetry(&st, &fsm, &world, tnow);
+                    }
+                } else if !st.transport_sent {
+                    last_rx_at = Instant::now();
+                    if last_login_hb_at.elapsed() >= Duration::from_secs(2) {
+                        last_login_hb_at = Instant::now();
+                        let rem = ((st.transport_ready_at_ms - tnow).max(0) + 999) / 1000;
+                        fsm.set_state("TRAVEL", &format!("Đang bay tàu vũ trụ ({}s)...", rem));
+                        if let Some(b) = bridge.as_ref() {
+                            b.send_telemetry(&st, &fsm, &world, tnow);
+                        }
+                    }
+                }
+            }
+
+            if st.phase != ScreenPhase::InWorld && (!st.transport_pending || st.transport_sent) && last_rx_at.elapsed() >= Duration::from_secs(18) {
+                let msg = format!(
+                    "Quá 18s chưa vào map (phase={:?}, cmd={}) -> kết nối lại",
+                    st.phase, st.last_rx_cmd
+                );
+                fsm.set_state("LOGIN", &msg);
+                if let Some(b) = bridge.as_ref() {
+                    b.send_event(&BotEvent { kind: "login_status".into(), message: msg });
+                }
                 rotate_sticky_on_reconnect = true;
                 need_reconnect_delay = Some(Duration::from_secs(2));
                 break;
@@ -241,29 +283,58 @@ async fn run_session_inner(
                 }
                 login_sent = true;
                 st.phase = ScreenPhase::LoggingIn;
+                fsm.set_state("LOGIN", "Đang đăng nhập...");
+                if let Some(b) = bridge.as_ref() {
+                    b.send_event(&BotEvent { kind: "login_heartbeat".into(), message: "Đang đăng nhập...".into() });
+                }
+                last_login_hb_at = Instant::now();
+            }
+
+            if st.phase != ScreenPhase::InWorld && !st.transport_pending && last_login_hb_at.elapsed() >= Duration::from_secs(5) {
+                last_login_hb_at = Instant::now();
+                if let Some(b) = bridge.as_ref() {
+                    b.send_event(&BotEvent { kind: "login_heartbeat".into(), message: fsm.status_text.clone() });
+                }
             }
 
             if st.phase != ScreenPhase::InWorld {
-                let notices: Vec<String> = st
-                    .pending_dialog_queue
-                    .drain(..)
-                    .chain(st.pending_info_queue.drain(..))
-                    .collect();
-                for notice in notices {
+                // Only `cmd -26` modal dialogs interrupt login; `cmd -25`/info banners (e.g. "Nhận ngẫu nhiên bùa 1h...") are welcome notices!
+                let dialogs: Vec<String> = st.pending_dialog_queue.drain(..).collect();
+                let infos: Vec<String> = st.pending_info_queue.drain(..).collect();
+                for notice in dialogs.into_iter().chain(infos.into_iter().filter(|s| {
+                    let fi = crate::text::fold_vi(s);
+                    fi.contains("baotri") || fi.contains("tamkhoa") || fi.contains("xincho") || fi.contains("vuilongcho")
+                })) {
                     let f = crate::text::fold_vi(&notice);
                     if st.phase == ScreenPhase::RegisterKyc && kyc_sent_at.is_some() {
                         continue;
                     }
-                    if f.contains("xincho") && f.contains("giay") {
-                        let wait_s = crate::text::extract_first_number(&f).unwrap_or(15).clamp(5, 38) as u64;
-                        need_reconnect_delay = Some(Duration::from_secs(wait_s + 2));
+                    let short_notice: String = notice.replace(['\r', '\n'], " ").trim().chars().take(120).collect();
+                    let is_wait_notice = f.contains("tamkhoa")
+                        || f.contains("xincho")
+                        || f.contains("vuilongcho")
+                        || f.contains("vuilongdoi")
+                        || f.contains("thulai")
+                        || f.contains("dangonline")
+                        || f.contains("dangdangnhap")
+                        || f.contains("quanhieu")
+                        || f.contains("dangnhapquanhanh")
+                        || (f.contains("giay") && (f.contains("cho") || f.contains("doi") || f.contains("sau")));
+                    if is_wait_notice {
+                        let wait_s = crate::text::parse_wait_seconds(&notice, 32);
+                        let msg = format!("{} (chờ {}s)", short_notice, wait_s);
+                        fsm.set_state("LOGIN", &msg);
+                        if let Some(b) = bridge.as_ref() {
+                            b.send_event(&BotEvent { kind: "login_status".into(), message: msg });
+                        }
+                        need_reconnect_delay = Some(Duration::from_secs(wait_s));
                         break;
                     }
                     match classify_create_char_dialog(&notice) {
                         CreateCharDialogAction::FatalAuth => {
                             fsm.set_state("ERROR", &notice);
                             if let Some(b) = bridge.as_ref() {
-                                b.send_telemetry(&st, &fsm, &world);
+                                b.send_telemetry(&st, &fsm, &world, now_ms());
                                 b.send_event(&BotEvent { kind: "fatal_error".into(), message: notice.clone() });
                             }
                             conn.shutdown().await;
@@ -290,12 +361,23 @@ async fn run_session_inner(
                             }
                         }
                         CreateCharDialogAction::DataSyncReopen => {
+                            let msg = format!("{} (chờ 18s)", if short_notice.is_empty() { "Đồng bộ dữ liệu" } else { &short_notice });
+                            fsm.set_state("LOGIN", &msg);
+                            if let Some(b) = bridge.as_ref() {
+                                b.send_event(&BotEvent { kind: "login_status".into(), message: msg });
+                            }
                             need_reconnect_delay = Some(Duration::from_secs(18));
                             break;
                         }
                         CreateCharDialogAction::RetryName => {
                             if st.phase == ScreenPhase::CreateChar {
                                 create_sent_at = Some(Instant::now() - Duration::from_secs(33));
+                            } else if !short_notice.is_empty() {
+                                let msg = format!("Server: {}", short_notice);
+                                fsm.set_state("LOGIN", &msg);
+                                if let Some(b) = bridge.as_ref() {
+                                    b.send_event(&BotEvent { kind: "login_status".into(), message: msg });
+                                }
                             }
                         }
                         CreateCharDialogAction::Ignore => {}
@@ -366,6 +448,7 @@ async fn run_session_inner(
                     }
                     if st.map_id != last_map_id && !st.is_loading_map {
                         last_map_id = st.map_id;
+                        fsm.nav.on_map_loaded(st.map_id, now_ms());
                         if verbose {
                             println!("[{}] MAP {} '{}' ({},{})", cfg.cred.username, st.map_id, st.map_name, st.cx, st.cy);
                         }
@@ -388,7 +471,7 @@ async fn run_session_inner(
                         }
                         continue;
                     }
-                    if last_tick_at.elapsed() >= Duration::from_millis(200) {
+                    if last_tick_at.elapsed() >= Duration::from_millis(65) {
                         last_tick_at = Instant::now();
                         let tms = now_ms();
                         let pkts = fsm.tick(&mut st, &world, &graph, tms);
@@ -414,10 +497,10 @@ async fn run_session_inner(
                             return SessionOutcome::StoppedByControl;
                         }
                     }
-                    if last_tele_at.elapsed() >= Duration::from_millis(700) {
+                    if last_tele_at.elapsed() >= Duration::from_millis(700) && !st.is_loading_map {
                         last_tele_at = Instant::now();
                         if let Some(b) = bridge.as_ref() {
-                            b.send_telemetry(&st, &fsm, &world);
+                            b.send_telemetry(&st, &fsm, &world, now_ms());
                         }
                     }
                     if verbose && last_log_at.elapsed() >= Duration::from_secs(4) {
@@ -437,7 +520,38 @@ async fn run_session_inner(
         if rotate_sticky_on_reconnect && cfg.base_proxy.is_sticky_template() {
             sticky_sid = random_session_id();
         }
-        sleep(need_reconnect_delay.unwrap_or(Duration::from_secs(5))).await;
+        let wait_dur = need_reconnect_delay.unwrap_or(Duration::from_secs(5));
+        let wait_until = Instant::now() + wait_dur;
+        while Instant::now() < wait_until {
+            if let Some(rx_s) = stop_rx.as_mut() {
+                if rx_s.try_recv().is_ok() {
+                    return SessionOutcome::StoppedByControl;
+                }
+            }
+            if let Some(b) = bridge.as_mut() {
+                let mut cmds = Vec::new();
+                while let Some(cmd) = b.try_recv() {
+                    cmds.push(cmd);
+                }
+                for cmd in cmds {
+                    if apply_server_cmd(cmd, &mut fsm, Some(b)) {
+                        return SessionOutcome::StoppedByControl;
+                    }
+                }
+                if last_login_hb_at.elapsed() >= Duration::from_secs(4) {
+                    last_login_hb_at = Instant::now();
+                    let rem = wait_until.saturating_duration_since(Instant::now()).as_secs().max(1);
+                    let msg = format!("Chờ đăng nhập lại ({}s)...", rem);
+                    fsm.set_state("LOGIN", &msg);
+                    b.send_event(&BotEvent { kind: "login_heartbeat".into(), message: msg });
+                }
+            }
+            let step = wait_until.saturating_duration_since(Instant::now()).min(Duration::from_millis(500));
+            if step.is_zero() {
+                break;
+            }
+            sleep(step).await;
+        }
     }
 
     SessionOutcome::Error("exhausted attempts".into())

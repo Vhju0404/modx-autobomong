@@ -238,7 +238,7 @@ window.MX.DailyUI = (function () {
             <div class="field">
               <label>Điểm hẹn Nhặt vàng / Hạ người</label>
               <select id="d-gspot">
-                <option value="0" ${spotMode === 0 ? 'selected' : ''}>0 — Vách núi hành tinh (1/8/15)</option>
+                <option value="0" ${spotMode === 0 ? 'selected' : ''}>0 — Vách núi hành tinh (42/43/44)</option>
                 <option value="1" ${spotMode === 1 ? 'selected' : ''}>1 — Làng nhà (0/7/14)</option>
                 <option value="2" ${spotMode === 2 ? 'selected' : ''}>2 — Map tự chọn bên cạnh</option>
               </select>

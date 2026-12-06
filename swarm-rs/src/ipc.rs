@@ -29,7 +29,7 @@ pub fn compute_session_sig(account_id: &str) -> String {
 #[derive(Debug, Clone)]
 pub enum HubCommand {
     ProfileUpdate(FarmProfile),
-    DailyAccountSync { role: i32, done_date: String },
+    DailyAccountSync { role: i32, done_date: String, done_count: i32, cancel_count: i32 },
     DailyDispatch { peer: String, clients: String },
     SwitchZone(Option<i8>),
     Pause,
@@ -90,6 +90,10 @@ struct TelemetryBody<'a> {
     box_max: usize,
     fsm_state: &'a str,
     status_text: &'a str,
+    hits_per_min: usize,
+    total_hits: u64,
+    target_mob: &'a str,
+    active_skill: &'a str,
     paused: bool,
     black_screen: bool,
     daily_role: i32,
@@ -154,11 +158,20 @@ impl HubBridge {
 
         tokio::spawn(async move {
             loop {
+                if rx_out.is_closed() || tx_in.is_closed() {
+                    return;
+                }
                 let addr = format!("127.0.0.1:{}", port);
                 let Ok(stream) = TcpStream::connect(&addr).await else {
+                    if rx_out.is_closed() || tx_in.is_closed() {
+                        return;
+                    }
                     sleep(Duration::from_secs(2)).await;
                     continue;
                 };
+                if rx_out.is_closed() || tx_in.is_closed() {
+                    return;
+                }
                 let _ = stream.set_nodelay(true);
                 let (r_half, mut w_half) = stream.into_split();
 
@@ -199,6 +212,9 @@ impl HubBridge {
                         }
                     }
                 }
+                if rx_out.is_closed() || tx_in.is_closed() {
+                    return;
+                }
                 sleep(Duration::from_secs(2)).await;
             }
         });
@@ -210,7 +226,7 @@ impl HubBridge {
         self.rx_in.try_recv().ok()
     }
 
-    pub fn send_telemetry(&self, st: &SessionState, fsm: &BotFsm, _world: &Arc<SharedWorld>) {
+    pub fn send_telemetry(&self, st: &SessionState, fsm: &BotFsm, _world: &Arc<SharedWorld>, now_ms: i64) {
         let bag_used = st.bag.iter().filter(|s| s.is_some()).count();
         let box_used = st.box_items.iter().filter(|s| s.is_some()).count();
         let msg = TelemetryWrap {
@@ -242,6 +258,10 @@ impl HubBridge {
                 box_max: st.box_items.len(),
                 fsm_state: &fsm.fsm_state,
                 status_text: &fsm.status_text,
+                hits_per_min: fsm.hits_per_min(now_ms),
+                total_hits: st.total_hits,
+                target_mob: &fsm.target_mob,
+                active_skill: &fsm.active_skill,
                 paused: fsm.paused,
                 black_screen: true,
                 daily_role: fsm.role,
@@ -300,7 +320,9 @@ fn parse_server_cmd(line: &str) -> Option<HubCommand> {
         "daily_account_sync" => {
             let role = raw.data.get("daily_role").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             let done_date = raw.data.get("daily_done_date").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            Some(HubCommand::DailyAccountSync { role, done_date })
+            let done_count = raw.data.get("daily_done_count").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            let cancel_count = raw.data.get("daily_cancel_count").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            Some(HubCommand::DailyAccountSync { role, done_date, done_count, cancel_count })
         }
         "daily_dispatch" => {
             let peer = raw.data.get("peer").and_then(|v| v.as_str()).unwrap_or("").to_string();

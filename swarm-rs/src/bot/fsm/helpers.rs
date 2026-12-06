@@ -87,8 +87,9 @@ impl BotFsm {
         false
     }
 
-    pub(super) fn check_npc_stuck(&mut self, now_ms: i64) {
-        if self.state != DailyState::Npc && self.state != DailyState::Wait {
+    pub(super) fn check_npc_stuck(&mut self, st: &SessionState, now_ms: i64) {
+        let npc_map = if self.profile.daily_npc_map > 0 { self.profile.daily_npc_map as u16 } else { 47 };
+        if (self.state != DailyState::Npc && self.state != DailyState::Wait) || st.map_id != npc_map {
             self.npc_since = 0;
             return;
         }
@@ -109,7 +110,7 @@ impl BotFsm {
 
     pub(super) fn start_talk(&mut self, goal: NpcGoal, now_ms: i64) {
         if self.state != DailyState::Npc && self.state != DailyState::Wait {
-            self.npc_since = now_ms;
+            self.npc_since = 0;
         }
         self.goal = goal;
         self.state = DailyState::Npc;
@@ -131,14 +132,14 @@ impl BotFsm {
     }
 
     pub(super) fn wait_quest_text(&mut self, now_ms: i64) {
-        if now_ms - self.wait_at < 7000 {
+        if now_ms - self.wait_at < 5000 {
             self.set_state("QUEST", "Chờ máy chủ báo nhiệm vụ...");
             return;
         }
         self.wait_tries += 1;
         if self.wait_tries >= 4 {
             self.wait_tries = 0;
-            self.backoff_until = now_ms + 60_000;
+            self.backoff_until = now_ms + 30_000;
         }
         self.start_talk(self.goal, now_ms);
     }
@@ -194,6 +195,8 @@ impl BotFsm {
         self.helper_spot_wait_at = 0;
         self.spot_arrive = 0;
         self.zone_tries = 0;
+        self.nav_fail_count = 0;
+        self.last_progress_text.clear();
         self.gold_try_at.clear();
         self.gold_block_at.clear();
         self.gold_try_count.clear();
@@ -276,8 +279,20 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use super::*;
     use crate::bot::profile::FarmProfile;
+    use crate::world::shared::SharedWorld;
+
+    fn test_world() -> Arc<SharedWorld> {
+        Arc::new(SharedWorld {
+            assets_res_dir: std::path::PathBuf::new(),
+            info_blob: Vec::new(),
+            tile_sets: std::sync::RwLock::new(Default::default()),
+            map_grids: std::sync::RwLock::new(Default::default()),
+            meta: std::sync::RwLock::new(Default::default()),
+        })
+    }
 
     #[test]
     fn quest_text_transitions_fsm_and_sets_need_role() {
@@ -287,8 +302,9 @@ mod tests {
         fsm.state = DailyState::Wait;
         let mut st = SessionState::default();
         st.map_id = 47;
+        let world = test_world();
         let mut out = Vec::new();
-        fsm.handle_text(&st, "Nhiệm vụ cấp độ Siêu khó: Đánh bại 15 người chơi khác", 1000, &mut out);
+        fsm.handle_text(&st, &world, "Nhiệm vụ cấp độ Siêu khó: Đánh bại 15 người chơi khác", 1000, &mut out);
         assert_eq!(fsm.quest_kind, QuestKind::Kill);
         assert_eq!(fsm.need_role(), "kill");
     }
@@ -297,9 +313,25 @@ mod tests {
     fn day_done_emits_event_and_locks_state() {
         let mut fsm = BotFsm::new(FarmProfile::default());
         let st = SessionState::default();
+        let world = test_world();
         let mut out = Vec::new();
-        fsm.handle_text(&st, "Bạn đã hết nhiệm vụ hàng ngày hôm nay, hãy quay lại vào ngày mai", 2000, &mut out);
+        fsm.handle_text(&st, &world, "Bạn đã hết nhiệm vụ hàng ngày hôm nay, hãy quay lại vào ngày mai", 2000, &mut out);
         assert_eq!(fsm.state, DailyState::DayDone);
         assert!(fsm.pending_events.iter().any(|e| e.kind == "daily_day_done"));
+    }
+
+    #[test]
+    fn live_fraction_reaching_target_triggers_claim() {
+        let mut fsm = BotFsm::new(FarmProfile::default());
+        fsm.state = DailyState::DoQuest;
+        fsm.quest_kind = QuestKind::Mob;
+        let st = SessionState::default();
+        let world = test_world();
+        let mut out = Vec::new();
+        fsm.handle_text(&st, &world, "Nhiệm vụ hàng ngày: Hạ 23/23 Lính tai dài tại Đồi cây Fide", 3000, &mut out);
+        assert_eq!(fsm.prog_done, 23);
+        assert_eq!(fsm.prog_need, 23);
+        assert_eq!(fsm.state, DailyState::Npc);
+        assert_eq!(fsm.goal, NpcGoal::Claim);
     }
 }

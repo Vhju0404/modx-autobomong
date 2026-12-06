@@ -67,6 +67,9 @@ namespace ModKit
         public static string ProxySpec = "";
         public static int IpcPort = 0;
         public static string WindowTitle = "NRO Client v250";
+        public static int WindowWidth = 0;
+        public static int WindowHeight = 0;
+        private static bool _argsParsed = false;
 
         // Hiệu năng, hiển thị & tự động phiên
         public static bool StartHidden = false;
@@ -129,6 +132,9 @@ namespace ModKit
             ProxySpec = "";
             IpcPort = 0;
             WindowTitle = "NRO Client v250";
+            WindowWidth = 0;
+            WindowHeight = 0;
+            _argsParsed = false;
             StartHidden = false;
             EcoHiddenTickMs = 55;
             GameSpeed = 1.0;
@@ -148,7 +154,8 @@ namespace ModKit
 
         public static void ParseArgs(string[] args)
         {
-            if (args == null) return;
+            if (args == null || _argsParsed) return;
+            _argsParsed = true;
             bool readStdin = false;
             for (int i = 0; i < args.Length; i++)
             {
@@ -234,6 +241,8 @@ namespace ModKit
                 else if (k.Equals("proxy", StringComparison.OrdinalIgnoreCase) || k.Equals("proxySpec", StringComparison.OrdinalIgnoreCase)) ProxySpec = v;
                 else if (k.Equals("ipcPort", StringComparison.OrdinalIgnoreCase)) IpcPort = ParseInt(v, IpcPort);
                 else if (k.Equals("title", StringComparison.OrdinalIgnoreCase) || k.Equals("windowTitle", StringComparison.OrdinalIgnoreCase)) WindowTitle = v;
+                else if (k.Equals("windowWidth", StringComparison.OrdinalIgnoreCase) || k.Equals("winW", StringComparison.OrdinalIgnoreCase)) { int w = ParseInt(v, 0); if (w > 0) WindowWidth = System.Math.Clamp(w, 160, 1920); }
+                else if (k.Equals("windowHeight", StringComparison.OrdinalIgnoreCase) || k.Equals("winH", StringComparison.OrdinalIgnoreCase)) { int h = ParseInt(v, 0); if (h > 0) WindowHeight = System.Math.Clamp(h, 110, 1080); }
                 else if (k.Equals("hidden", StringComparison.OrdinalIgnoreCase) || k.Equals("startHidden", StringComparison.OrdinalIgnoreCase)) StartHidden = ParseBool(v, StartHidden);
                 else if (k.Equals("ecoMs", StringComparison.OrdinalIgnoreCase) || k.Equals("ecoHiddenTickMs", StringComparison.OrdinalIgnoreCase)) EcoHiddenTickMs = System.Math.Clamp(ParseInt(v, EcoHiddenTickMs), 16, 250);
                 else if (k.Equals("speed", StringComparison.OrdinalIgnoreCase) || k.Equals("gameSpeed", StringComparison.OrdinalIgnoreCase)) GameSpeed = System.Math.Clamp(ParseDouble(v, GameSpeed), 1.0, 4.0);

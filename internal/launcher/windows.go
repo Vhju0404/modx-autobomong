@@ -237,20 +237,22 @@ func StartGame(spec LaunchSpec) (LaunchResult, error) {
 	}
 
 	payload, err := json.Marshal(map[string]interface{}{
-		"accountId":   spec.Account.ID,
-		"user":        spec.Account.Username,
-		"pass":        spec.Account.Password,
-		"customHost":  spec.Server.Host,
-		"customPort":  spec.Server.Port,
-		"proxy":       FormatProxyURI(spec.ProxyStr, spec.ProxyType),
-		"ipcPort":     spec.SocketPort,
-		"windowTitle": title,
-		"hidden":      spec.Headless,
-		"ecoMode":     ecoMode,
-		"speed":       spd,
-		"fps":         fps,
-		"maskCred":    spec.PrivacyMode,
-		"autoRelog":   true,
+		"accountId":    spec.Account.ID,
+		"user":         spec.Account.Username,
+		"pass":         spec.Account.Password,
+		"customHost":   spec.Server.Host,
+		"customPort":   spec.Server.Port,
+		"proxy":        FormatProxyURI(spec.ProxyStr, spec.ProxyType),
+		"ipcPort":      spec.SocketPort,
+		"windowTitle":  title,
+		"windowWidth":  spec.WindowWidth,
+		"windowHeight": spec.WindowHeight,
+		"hidden":       spec.Headless,
+		"ecoMode":      ecoMode,
+		"speed":        spd,
+		"fps":          fps,
+		"maskCred":     spec.PrivacyMode,
+		"autoRelog":    true,
 		"extra": map[string]string{
 			"customIpc":     "1",
 			"profileFile":   profilePath,
@@ -478,18 +480,20 @@ func ArrangeGrid(hwnds []uintptr, targetW, targetH int) {
 	y := int(wa.Top)
 	rowMaxH := 0
 
+	w := targetW
+	ht := targetH
+	if w < 180 {
+		w = 380
+	} else if w > 1920 {
+		w = 1920
+	}
+	if ht < 120 {
+		ht = 240
+	} else if ht > 1080 {
+		ht = 1080
+	}
+
 	for _, h := range valid {
-		w := targetW
-		ht := targetH
-		var r rect
-		if ok, _, _ := procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&r))); ok != 0 {
-			rw := int(r.Right - r.Left)
-			rh := int(r.Bottom - r.Top)
-			if rw > 120 && rh > 100 {
-				w = rw
-				ht = rh
-			}
-		}
 		if x > int(wa.Left) && x+w > int(wa.Right) {
 			x = int(wa.Left)
 			y += rowMaxH

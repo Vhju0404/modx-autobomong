@@ -37,6 +37,13 @@ namespace ModKit
                 GameCanvas.lowGraphic = true;
                 try { Sound.stopAllz(); } catch { }
             }
+            else
+            {
+                ModConfig.LowGraphic = false;
+                GameCanvas.lowGraphic = false;
+                GameCanvas.paintBG = true;
+                TileMap.lastBgID = -1;
+            }
         }
 
         public static EcoMode Parse(string raw, EcoMode fallback = EcoMode.Full)

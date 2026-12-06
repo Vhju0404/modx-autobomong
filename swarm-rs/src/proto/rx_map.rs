@@ -15,8 +15,12 @@ pub fn handle_map_info(
     replies: &mut Vec<Packet>,
 ) -> io::Result<()> {
     st.is_loading_map = true;
+    st.transport_pending = false;
+    st.transport_sent = false;
+    st.transport_ready_at_ms = 0;
     st.menu = None;
     st.popup_text = None;
+    st.capsule_maps = None;
     st.shop_open = false;
     st.pending_sale_confirm = None;
     st.magic_tree = MagicTreeState::default();
@@ -297,6 +301,7 @@ pub fn parse_other_char(cid: i32, clan_id: i32, rd: &mut Reader<'_>) -> io::Resu
         name,
         gender,
         type_pk,
+        c_flag: 0,
         hp,
         max_hp,
         x,

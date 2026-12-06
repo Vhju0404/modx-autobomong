@@ -144,25 +144,22 @@ namespace Mod.Daily
             if (!_zoneChecked)
             {
                 _zoneChecked = true;
-                _qZone = -1;
                 _zoneTries = 0;
+                _spotArrive = now;
                 if (Profile.DailyMobZoneMode == 0)
                 {
-                    if (map >= 63 && map <= 83 && TileMap.zoneID == 0) _qZone = 1;
-                    else if (TileMap.zoneID <= 1) _qZone = 2 + _rng.Next(13);
+                    int others = CountOtherPlayers(me);
+                    bool hasMobNow = FindNearestAliveMob(me, mobs) != null;
+                    bool crowded = others > 2 || (TileMap.zoneID == 0 && others >= 1);
+                    bool emptyLowZone = !hasMobNow && TileMap.zoneID <= 1 && !(map >= 63 && map <= 83 && TileMap.zoneID == 1);
+                    if (crowded || emptyLowZone)
+                    {
+                        _lastMobZoneAskAt = now;
+                        RequestQuietZoneSwitch();
+                        SetNote("ZONE", crowded ? $"Khu đông ({others + 1} người) -> tìm khu vắng" : "Hết quái -> tìm khu vắng");
+                        return;
+                    }
                 }
-                _spotArrive = now;
-            }
-            if (_qZone >= 0 && TileMap.zoneID != _qZone && _zoneTries < 3)
-            {
-                if (now - _spotArrive > 1500L && now - _zoneTryAt > 4000L)
-                {
-                    _zoneTries++;
-                    _zoneTryAt = now;
-                    Service.gI().requestChangeZone(_qZone, -1);
-                }
-                SetNote("ZONE", "Sang khu vắng K" + _qZone);
-                return;
             }
             if (pickGoldFirst && TryPickGoldOnGround(me, now, false)) return;
 
@@ -170,13 +167,18 @@ namespace Mod.Daily
             if (target != null)
             {
                 _noMobAt = 0;
-                AttackMob(me, target, now);
+                if (Profile.DailyMobUseTdlt && GameScr.canAutoPlay && !GameScr.isAutoPlay)
+                    GameScr.isAutoPlay = true;
+                if (!Profile.DailyMobUseTdlt || !GameScr.canAutoPlay)
+                    AttackMob(me, target, now);
                 SetNote("QUEST", QuestSummary + " · K" + TileMap.zoneID);
                 return;
             }
             if (_noMobAt == 0) _noMobAt = now;
-            long waitMs = Profile.DailyNoMobSwitchSec > 0 ? System.Math.Max(5, Profile.DailyNoMobSwitchSec) * 1000L : 0L;
-            if (waitMs > 0 && now - _noMobAt > waitMs && now - _lastMobZoneAskAt > 12000L)
+            long waitMs = Profile.DailyNoMobSwitchSec > 0
+                ? System.Math.Clamp(Profile.DailyNoMobSwitchSec, 3, 120) * 1000L
+                : 0L;
+            if (waitMs > 0 && now - _noMobAt > waitMs && now - _lastMobZoneAskAt > 5000L)
             {
                 _noMobAt = now;
                 _lastMobZoneAskAt = now;
@@ -224,10 +226,10 @@ namespace Mod.Daily
                 if (TryPickGoldOnGround(me, now, true)) { _helperSpotWaitAt = now; SetNote("QUEST", "Nhặt vàng acc phụ nhả (" + _goldPicks + ")"); return; }
                 if (now - _helperSpotWaitAt > 45000L) { TriggerGoldFallback(me, "Chờ vàng > 45s"); return; }
                 Char h = FindCharById(peer[2]);
-                if (h != null && (System.Math.Abs(me.cx - h.cx) > 80 || System.Math.Abs(me.cy - h.cy) > 80) && now - _moveAt > 1200L)
+                if (h != null && (System.Math.Abs(me.cx - h.cx) > 80 || System.Math.Abs(me.cy - h.cy) > 80) && now - _moveAt > 350L)
                 {
                     _moveAt = now;
-                    GameOps.MoveTo(h.cx, h.cy, true);
+                    GameOps.TeleportTo(h.cx, h.cy, snapFloor: true);
                 }
                 SetNote("QUEST", h != null ? "Chờ acc phụ nhả vàng..." : "Chờ acc phụ quay lại khu...");
                 return;
@@ -392,10 +394,10 @@ namespace Mod.Daily
                 SetNote("QUEST", "Nhả vàng đứng chờ ghép cặp K" + TileMap.zoneID);
                 return;
             }
-            if (clientHere != null && System.Math.Abs(me.cx - clientHere.cx) > 60 && now - _moveAt > 1500L)
+            if (clientHere != null && System.Math.Abs(me.cx - clientHere.cx) > 60 && now - _moveAt > 350L)
             {
                 _moveAt = now;
-                GameOps.MoveTo(clientHere.cx, clientHere.cy, true);
+                GameOps.TeleportTo(clientHere.cx, clientHere.cy, snapFloor: true);
                 return;
             }
             PerformSelfDropHit(me, now, "nhả vàng");

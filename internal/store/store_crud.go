@@ -310,9 +310,13 @@ func (s *Store) SaveSettings(cfg model.AppSettings) error {
 	}
 	if cfg.WindowWidth < 180 {
 		cfg.WindowWidth = 380
+	} else if cfg.WindowWidth > 1920 {
+		cfg.WindowWidth = 1920
 	}
-	if cfg.WindowHeight < 140 {
+	if cfg.WindowHeight < 120 {
 		cfg.WindowHeight = 240
+	} else if cfg.WindowHeight > 1080 {
+		cfg.WindowHeight = 1080
 	}
 	if len(cfg.ScheduleWindows) == 0 {
 		cfg.ScheduleWindows = []model.TimeWindow{}

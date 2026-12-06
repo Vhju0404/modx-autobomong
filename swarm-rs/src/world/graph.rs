@@ -28,6 +28,7 @@ pub struct RouteEdge {
     pub target_x: i16,
     pub target_y: i16,
     pub required_planet: i8, // -1 = any
+    pub min_task_id: i16,    // 0 = unlocked for all
 }
 
 impl RouteEdge {
@@ -44,7 +45,14 @@ impl RouteEdge {
             target_x: -1,
             target_y: -1,
             required_planet: -1,
+            min_task_id: 0,
         }
+    }
+
+    fn portal_gated(from: u16, to: u16, cost: i32, side: PortalSide, min_task_id: i16) -> Self {
+        let mut e = Self::portal(from, to, cost, side);
+        e.min_task_id = min_task_id;
+        e
     }
 
     fn drop(from: u16, to: u16, tx: i16, ty: i16) -> Self {
@@ -60,6 +68,7 @@ impl RouteEdge {
             target_x: tx,
             target_y: ty,
             required_planet: -1,
+            min_task_id: 0,
         }
     }
 
@@ -83,7 +92,22 @@ impl RouteEdge {
             target_x: -1,
             target_y: -1,
             required_planet: planet,
+            min_task_id: 0,
         }
+    }
+
+    fn npc_gated(
+        from: u16,
+        to: u16,
+        npc_id: i16,
+        hints: &'static [&'static str],
+        fallback: i8,
+        planet: i8,
+        min_task_id: i16,
+    ) -> Self {
+        let mut e = Self::npc(from, to, npc_id, hints, fallback, planet);
+        e.min_task_id = min_task_id;
+        e
     }
 }
 
@@ -137,22 +161,23 @@ impl MapGraph {
         g.add_edge(RouteEdge::npc(84, 25, 10, &["namek", "namec", "ve"], 0, 1));
         g.add_edge(RouteEdge::npc(84, 26, 10, &["xayda", "ve"], 0, 2));
 
-        // Nappa & Cold
-        g.add_edge(RouteEdge::npc(19, 68, 12, &["nappa"], 1, -1));
+        // Nappa & Cold (105->80 cost 200 để Nappa 74..83 luôn đi qua 19->68, không cắt qua Cold)
+        g.add_edge(RouteEdge::npc_gated(19, 68, 12, &["nappa"], 1, -1, 22));
         g.add_edge(RouteEdge::npc(68, 19, 12, &["vegeta", "xayda", "ve"], 0, -1));
         g.add_chain(&[68, 69, 70, 71, 72, 64, 65, 63, 66, 67, 73, 74, 75, 76, 77, 81, 82, 83, 79, 80], 10);
-        g.add_edge(RouteEdge::npc(19, 109, 12, &["cold"], 0, -1));
+        g.add_edge(RouteEdge::npc_gated(19, 109, 12, &["cold"], 0, -1, 31));
         g.add_chain(&[109, 108, 107, 110, 106], 10);
         g.add_bidir(109, 105, 10);
         g.add_bidir(109, 106, 10);
         g.add_bidir(106, 107, 10);
         g.add_bidir(108, 105, 10);
-        g.add_bidir(80, 105, 10);
+        g.add_edge(RouteEdge::portal_gated(80, 105, 40, PortalSide::Right, 31));
+        g.add_edge(RouteEdge::portal(105, 80, 200, PortalSide::Left));
 
         // Tương Lai (92..103) qua Calick (NPC 38)
-        g.add_edge(RouteEdge::npc(27, 102, 38, &["tuonglai"], 1, -1));
-        g.add_edge(RouteEdge::npc(28, 102, 38, &["tuonglai"], 1, -1));
-        g.add_edge(RouteEdge::npc(29, 102, 38, &["tuonglai"], 1, -1));
+        g.add_edge(RouteEdge::npc_gated(27, 102, 38, &["tuonglai"], 1, -1, 25));
+        g.add_edge(RouteEdge::npc_gated(28, 102, 38, &["tuonglai"], 1, -1, 25));
+        g.add_edge(RouteEdge::npc_gated(29, 102, 38, &["tuonglai"], 1, -1, 25));
         g.add_edge(RouteEdge::npc(102, 27, 38, &["quakhu", "bamboo", "traidat"], 1, -1));
         g.add_chain(&[102, 92, 93, 94, 96, 97, 98, 99, 100, 103], 10);
 
@@ -192,6 +217,18 @@ impl MapGraph {
         penalties: &HashMap<(u16, u16), i64>,
         now_ms: i64,
     ) -> Option<Vec<RouteEdge>> {
+        self.find_path_with_task(start, goal, planet, -1, penalties, now_ms)
+    }
+
+    pub fn find_path_with_task(
+        &self,
+        start: u16,
+        goal: u16,
+        planet: i8,
+        task_id: i16,
+        penalties: &HashMap<(u16, u16), i64>,
+        now_ms: i64,
+    ) -> Option<Vec<RouteEdge>> {
         if start == goal {
             return Some(Vec::new());
         }
@@ -221,6 +258,9 @@ impl MapGraph {
             if let Some(edges) = self.adj.get(&u) {
                 for e in edges {
                     if e.required_planet >= 0 && planet >= 0 && e.required_planet != planet {
+                        continue;
+                    }
+                    if e.min_task_id > 0 && task_id > 0 && task_id < e.min_task_id {
                         continue;
                     }
                     let mut step_cost = e.cost;
@@ -285,5 +325,16 @@ mod tests {
         assert_eq!(pf.last().unwrap().to_map, 92);
         let py = g.find_path(23, 131, 2, &pen, 1000).unwrap();
         assert!(py.iter().any(|e| e.npc_id == 60 && e.to_map == 131));
+
+        // Nappa 19 -> 74 must go via 68 (never shortcut through Cold 109), Cold gated at task >= 31
+        let p_nappa_low = g.find_path_with_task(19, 74, 2, 25, &pen, 1000).unwrap();
+        let p_nappa_hi = g.find_path_with_task(19, 74, 2, 32, &pen, 1000).unwrap();
+        assert_eq!(p_nappa_low[0].to_map, 68);
+        assert!(!p_nappa_low.iter().any(|e| e.to_map == 109));
+        assert_eq!(p_nappa_hi[0].to_map, 68);
+        assert!(!p_nappa_hi.iter().any(|e| e.to_map == 109));
+        assert!(g.find_path_with_task(19, 109, 2, 28, &pen, 1000).is_none());
+        assert_eq!(g.find_path_with_task(19, 109, 2, 31, &pen, 1000).unwrap()[0].to_map, 109);
+        assert!(g.find_path(109, 19, 2, &pen, 1000).unwrap().iter().any(|e| e.from_map == 105 && e.to_map == 80));
     }
 }

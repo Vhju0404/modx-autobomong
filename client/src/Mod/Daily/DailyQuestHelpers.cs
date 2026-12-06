@@ -60,12 +60,32 @@ namespace Mod.Daily
 
         private bool ParseMobQuest(string raw)
         {
-            string f = DailyMobDb.FoldVietnamese(raw);
+            string rawTrim = raw ?? "";
+            string lowRaw = rawTrim.ToLowerInvariant();
+            string mobPart, mapPart;
+            int taiIdx = lowRaw.IndexOf(" tại ", StringComparison.Ordinal);
+            if (taiIdx < 0) taiIdx = lowRaw.IndexOf(" tai ", StringComparison.Ordinal);
+            string f = DailyMobDb.FoldVietnamese(rawTrim);
             int cut = f.IndexOf("phanthuong", StringComparison.Ordinal);
             if (cut > 0) f = f.Substring(0, cut);
             int dd = f.IndexOf("diadiem", StringComparison.Ordinal);
-            string mobPart = dd > 0 ? f.Substring(0, dd) : f;
-            string mapPart = dd >= 0 ? f.Substring(dd + 7) : "";
+            if (dd > 0)
+            {
+                mobPart = f.Substring(0, dd);
+                mapPart = f.Substring(dd + 7);
+            }
+            else if (taiIdx > 0)
+            {
+                mobPart = DailyMobDb.FoldVietnamese(rawTrim.Substring(0, taiIdx));
+                string afterTai = DailyMobDb.FoldVietnamese(rawTrim.Substring(taiIdx + 5));
+                int cut2 = afterTai.IndexOf("phanthuong", StringComparison.Ordinal);
+                mapPart = cut2 > 0 ? afterTai.Substring(0, cut2) : afterTai;
+            }
+            else
+            {
+                mobPart = f;
+                mapPart = "";
+            }
 
             var tpl = new HashSet<int>();
             string best = "", bestRaw = "";
@@ -125,7 +145,6 @@ namespace Mod.Daily
             _qMap = mid;
             _qMobs = null;
             _qMobName = "mọi quái";
-            _qZone = -1;
             _zoneChecked = false;
             QuestSummary = "Nhặt vàng: đánh quái Map " + mid;
         }
@@ -194,6 +213,19 @@ namespace Mod.Daily
                 if (d < bestD) { bestD = d; best = m; }
             }
             return best;
+        }
+
+        private static int CountOtherPlayers(Char me)
+        {
+            if (me == null || GameScr.vCharInMap == null) return 0;
+            int cnt = 0;
+            for (int i = 0; i < GameScr.vCharInMap.size(); i++)
+            {
+                Char c = GameScr.vCharInMap.elementAt(i) as Char;
+                if (c != null && c != me && c.charID > 0 && !c.isDie && c.cHP > 0)
+                    cnt++;
+            }
+            return cnt;
         }
 
         private static Char FindCharById(int cid)

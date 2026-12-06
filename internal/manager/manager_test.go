@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"hteam/modx-autobomong/internal/model"
+	"hteam/modx-autobomong/internal/protocol"
 	"hteam/modx-autobomong/internal/store"
 )
 
@@ -221,5 +222,55 @@ func TestStopAllTabsConcurrentClearsStateCleanly(t *testing.T) {
 		if rt.Running || rt.FSMState != "IDLE" {
 			t.Fatalf("expected runtime %s stopped/IDLE, got running=%v state=%s", id, rt.Running, rt.FSMState)
 		}
+	}
+}
+
+func TestDailyCountPersistsAcrossRestartAndLoginHeartbeatClearsStaleTravel(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	acc := model.Account{
+		ID:        "acc_bm_1",
+		Username:  "bm_tester",
+		Password:  "secret",
+		ServerID:  "sv7",
+		ProfileID: "prof_bm_full",
+	}
+	if err := st.SaveAccounts([]model.Account{acc}); err != nil {
+		t.Fatalf("SaveAccounts: %v", err)
+	}
+	m := New(st, nil)
+	defer m.cancel()
+
+	m.handleTelemetry(acc.ID, protocol.TelemetryPayload{
+		CharName:         "Hero",
+		FSMState:         "TRAVEL",
+		StatusText:       "Bay toi Map 74",
+		DailyDoneCount:   3,
+		DailyCancelCount: 1,
+	})
+	// Simulate tab restart where fresh client reports 0 before sync completes
+	m.handleTelemetry(acc.ID, protocol.TelemetryPayload{
+		CharName:         "Hero",
+		FSMState:         "TRAVEL",
+		StatusText:       "Bay toi Map 47",
+		DailyDoneCount:   0,
+		DailyCancelCount: 0,
+	})
+	m.handleEvent(acc.ID, protocol.EventPayload{
+		Kind:    "login_heartbeat",
+		Message: "Backoff (4s)",
+	})
+
+	m.mu.RLock()
+	rt := m.runtimes[acc.ID]
+	doneCnt, cancelCnt, fsm, status := rt.DailyDoneCount, rt.DailyCancelCount, rt.FSMState, rt.StatusText
+	m.mu.RUnlock()
+	if doneCnt != 3 || cancelCnt != 1 {
+		t.Fatalf("expected counts preserved (3,1), got (%d,%d)", doneCnt, cancelCnt)
+	}
+	if fsm != "LOGIN" || status != "Backoff (4s)" {
+		t.Fatalf("expected login_heartbeat to update stale TRAVEL -> LOGIN/Backoff, got %s/%s", fsm, status)
 	}
 }

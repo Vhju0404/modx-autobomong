@@ -24,6 +24,8 @@ public class Rms
 
 	public static string RMS_ResVersion = "ResVersion";
 
+	public static string ResVersionKey => RMS_ResVersion + "_x" + mGraphics.zoomLevel;
+
 	public static string RMS_clienttype = "clienttype";
 
 	public static string RMS_lastZoomlevel = "lastZoomlevel";

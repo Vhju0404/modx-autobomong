@@ -142,6 +142,24 @@ pub fn compute_safe_step_y(raw_y: i16, surface_y: i16, is_final_exact: bool, is_
     }
 }
 
+/// Mirror `GameOps.ComputeBoundedStepY`: never jump vertically more than `max_step_px` from `cur_y`,
+/// avoiding false roof snaps (e.g. Map 71 Căn cứ Raspberry 1080 -> 240 causing RESET_POINT).
+pub fn compute_bounded_step_y(
+    cur_y: i16,
+    raw_y: i16,
+    surface_y: i16,
+    max_step_px: i16,
+    is_final_exact: bool,
+    is_air_map: bool,
+) -> i16 {
+    let step = max_step_px.max(24);
+    let mut y = raw_y;
+    if !is_final_exact && !is_air_map && surface_y > 0 && surface_y < raw_y && cur_y - surface_y <= step {
+        y = surface_y;
+    }
+    y.clamp(cur_y.saturating_sub(step), cur_y.saturating_add(step))
+}
+
 pub fn is_air_map(map_id: u16) -> bool {
     matches!(map_id, 45 | 46 | 48)
 }

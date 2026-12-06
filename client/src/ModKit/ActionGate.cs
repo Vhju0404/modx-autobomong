@@ -43,7 +43,7 @@ namespace ModKit
         {
             lock (GateLock)
             {
-                SetPolicyUnlocked(ActionChannel.Move, 140, 1000, 6);
+                SetPolicyUnlocked(ActionChannel.Move, 100, 1000, 10);
                 SetPolicyUnlocked(ActionChannel.Combat, 120, 1000, 7);
                 SetPolicyUnlocked(ActionChannel.Npc, 280, 2000, 5);
                 SetPolicyUnlocked(ActionChannel.Zone, 1100, 10000, 4);

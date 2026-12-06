@@ -60,8 +60,8 @@ window.MX.SettingsTab = (function () {
         </div>
         <div class="form-grid">
           <div class="field"><label>Số Tab chạy đồng thời (MaxTabs)</label><input type="number" id="s-maxtabs" value="${cfg.max_tabs || 5}" min="1" max="100" /></div>
-          <div class="field"><label>Rộng cửa sổ game (px)</label><input type="number" id="s-w" value="${cfg.window_width || 380}" min="180" max="1280" /></div>
-          <div class="field"><label>Cao cửa sổ game (px)</label><input type="number" id="s-h" value="${cfg.window_height || 240}" min="140" max="720" /></div>
+          <div class="field"><label>Rộng cửa sổ game (px)</label><input type="number" id="s-w" value="${cfg.window_width || 380}" min="180" max="1920" /></div>
+          <div class="field"><label>Cao cửa sổ game (px)</label><input type="number" id="s-h" value="${cfg.window_height || 240}" min="120" max="1080" /></div>
           <div class="field"><label>Giãn nhịp mở tab Min (ms)</label><input type="number" id="s-dmin" value="${cfg.login_delay_min_ms || 2000}" min="500" /></div>
           <div class="field"><label>Giãn nhịp mở tab Max (ms)</label><input type="number" id="s-dmax" value="${cfg.login_delay_max_ms || 4000}" min="500" /></div>
           <div class="field"><label>Số Acc tối đa / 1 Proxy</label><input type="number" id="s-maxprx" value="${typeof cfg.max_acc_per_proxy === 'number' ? cfg.max_acc_per_proxy : 2}" min="0" max="50" /></div>

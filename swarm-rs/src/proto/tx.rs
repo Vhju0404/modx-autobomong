@@ -154,6 +154,13 @@ pub fn get_map_offline() -> Packet {
     Packet { cmd: -33, data: Vec::new() }
 }
 
+/// `Service.requestMapSelect(selected)` -> `cmd=-91`.
+pub fn request_map_select(selected: i8) -> Packet {
+    let mut w = Writer::with_capacity(1);
+    w.write_i8(selected);
+    pkt(-91, w)
+}
+
 pub fn open_ui_zone() -> Packet {
     Packet { cmd: 29, data: Vec::new() }
 }

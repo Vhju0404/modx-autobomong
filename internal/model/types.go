@@ -250,6 +250,7 @@ type AccountRuntime struct {
 	DailySpot        string     `json:"daily_spot"`
 	DailyDoneCount   int        `json:"daily_done_count"`
 	DailyCancelCount int        `json:"daily_cancel_count"`
+	DailyCountDay    string     `json:"-"`
 	DailyDoneDay     string     `json:"daily_done_day"`
 	DailyProgDone    int64      `json:"daily_prog_done"`
 	DailyProgNeed    int64      `json:"daily_prog_need"`

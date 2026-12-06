@@ -10,6 +10,7 @@ use crate::state::SessionState;
 use crate::text::fold_vi;
 use crate::world::graph::MapGraph;
 use crate::world::shared::SharedWorld;
+use crate::world::xmap::teleport_to;
 
 impl BotFsm {
     pub(super) fn do_current_quest(&mut self, st: &mut SessionState, world: &Arc<SharedWorld>, graph: &Arc<MapGraph>, now_ms: i64, out: &mut Vec<Packet>) {
@@ -43,23 +44,25 @@ impl BotFsm {
             self.zone_checked = true;
             self.q_zone = -1;
             self.zone_tries = 0;
+            self.spot_arrive = now_ms;
             if self.profile.daily_mob_zone_mode == 0 {
-                if (63..=83).contains(&map) && st.zone_id == 0 {
-                    self.q_zone = 1;
-                } else if st.zone_id <= 1 {
-                    self.q_zone = self.next_rand_zone();
+                let others = st.count_other_players();
+                let has_mob_now = st.mobs.iter().any(|m| {
+                    !m.is_die && m.hp > 0 && m.status != 0 && m.status != 1 && tpl.map(|t| m.template_id == t).unwrap_or(true)
+                });
+                let crowded = others > 2 || (st.zone_id == 0 && others >= 1);
+                let empty_low = !has_mob_now && st.zone_id <= 1 && !((63..=83).contains(&map) && st.zone_id == 1);
+                if crowded || empty_low {
+                    self.last_mob_zone_ask_at = now_ms;
+                    self.waiting_mob_zone_switch = true;
+                    out.push(tx::open_ui_zone());
+                    self.set_state(
+                        "ZONE",
+                        if crowded { "Khu đông -> tìm khu vắng" } else { "Hết quái -> tìm khu vắng" },
+                    );
+                    return;
                 }
             }
-            self.spot_arrive = now_ms;
-        }
-        if self.q_zone >= 0 && st.zone_id != self.q_zone && self.zone_tries < 3 {
-            if now_ms - self.spot_arrive > 1500 && now_ms - self.zone_try_at > 4000 {
-                self.zone_tries += 1;
-                self.zone_try_at = now_ms;
-                out.push(tx::request_change_zone(self.q_zone));
-            }
-            self.set_state("ZONE", &format!("Sang khu vắng K{}", self.q_zone));
-            return;
         }
         if pick_gold && self.try_pick_gold(st, world, now_ms, false, out) {
             return;
@@ -69,14 +72,18 @@ impl BotFsm {
             .cloned();
         if let Some(m) = target {
             self.no_mob_at = 0;
-            self.attack_mob(st, &m, now_ms, out);
+            self.attack_mob(st, world, &m, now_ms, out);
             self.set_state("QUEST", &format!("{} · K{}", self.quest_summary, st.zone_id));
         } else {
             if self.no_mob_at == 0 {
                 self.no_mob_at = now_ms;
             }
-            let wait_ms = (self.profile.daily_no_mob_switch_sec.max(5) as i64) * 1000;
-            if self.profile.daily_no_mob_switch_sec > 0 && now_ms - self.no_mob_at > wait_ms && now_ms - self.last_mob_zone_ask_at > 12_000 {
+            let wait_ms = if self.profile.daily_no_mob_switch_sec > 0 {
+                (self.profile.daily_no_mob_switch_sec.clamp(3, 120) as i64) * 1000
+            } else {
+                0
+            };
+            if wait_ms > 0 && now_ms - self.no_mob_at > wait_ms && now_ms - self.last_mob_zone_ask_at > 5000 {
                 self.no_mob_at = now_ms;
                 self.last_mob_zone_ask_at = now_ms;
                 self.waiting_mob_zone_switch = true;
@@ -87,6 +94,24 @@ impl BotFsm {
     }
 
     fn do_gold_quest(&mut self, st: &mut SessionState, world: &Arc<SharedWorld>, graph: &Arc<MapGraph>, now_ms: i64, out: &mut Vec<Packet>) {
+        if self.xu_at_pick >= 0 {
+            if now_ms - self.xu_pick_watch_at > 3000 {
+                self.xu_at_pick = -1;
+            } else if st.xu > self.xu_at_pick {
+                let delta = st.xu - self.xu_at_pick;
+                self.xu_at_pick = -1;
+                if now_ms - self.last_server_gold_prog_at > 1500 {
+                    if self.prog_need <= 0 && self.quest_need > 0 {
+                        self.prog_need = self.quest_need;
+                    }
+                    self.prog_done = if self.prog_need > 0 {
+                        self.prog_need.min(self.prog_done + delta)
+                    } else {
+                        self.prog_done + delta
+                    };
+                }
+            }
+        }
         if self.farm_gold {
             self.drop_flag(out);
             let m = self.q_map;
@@ -123,11 +148,9 @@ impl BotFsm {
                 return;
             }
             if let Some(h) = st.others.iter().find(|c| c.char_id == pcid).cloned() {
-                if ((st.cx - h.x).abs() > 80 || (st.cy - h.y).abs() > 80) && now_ms - self.move_at > 1200 {
+                if ((st.cx - h.x).abs() > 80 || (st.cy - h.y).abs() > 80) && now_ms - self.move_at > 350 {
                     self.move_at = now_ms;
-                    st.cx = h.x;
-                    st.cy = h.y;
-                    out.push(tx::char_move(false, h.x, Some(h.y)));
+                    teleport_to(st, h.x, h.y, true, out);
                 }
                 self.set_state("QUEST", "Chờ acc phụ nhả vàng...");
             } else {
@@ -144,14 +167,14 @@ impl BotFsm {
             self.set_state("TRAVEL", &format!("Tới Map {} K{} (nhặt vàng)", sm, sz));
             return;
         }
-        if now_ms - st.map_entered_ms < 2000 {
+        if now_ms - st.map_entered_ms < 1200 {
             return;
         }
         if self.try_pick_gold(st, world, now_ms, false, out) {
             self.set_state("QUEST", &format!("Nhặt vàng của mình ({})", self.gold_picks));
             return;
         }
-        self.perform_self_drop_hit(st, now_ms, "nhặt vàng", out);
+        self.perform_self_drop_hit(st, world, now_ms, "nhặt vàng", out);
     }
 
     fn do_kill_quest(&mut self, st: &mut SessionState, world: &Arc<SharedWorld>, graph: &Arc<MapGraph>, now_ms: i64, out: &mut Vec<Packet>) {
@@ -205,10 +228,14 @@ impl BotFsm {
                 if !self.ensure_black_flag(st, now_ms, out) || now_ms - self.flag_seen_at < 1000 {
                     return;
                 }
+                if c.c_flag == 0 || c.c_flag == -1 {
+                    self.set_state("QUEST", "Chờ acc clone bật cờ đen...");
+                    return;
+                }
                 self.helper_spot_wait_at = now_ms;
                 self.kill_target_id = c.char_id;
                 self.kill_at = now_ms;
-                self.attack_char(st, c.char_id, c.x, c.y, now_ms, out);
+                self.attack_char(st, world, c.char_id, &c.name, c.x, c.y, now_ms, out);
                 self.set_state("QUEST", &format!("Đánh acc clone {} ({})", c.name, self.kill_count));
             }
         }
@@ -237,13 +264,25 @@ impl BotFsm {
             self.set_state("TRAVEL", &format!("Bay tới Map {} dò ăn trộm", map));
             return;
         }
-        let thief = st.others.iter().filter(|c| c.char_id < 0 && c.char_id != -st.char_id && !c.is_die && c.hp > 0 && {
-            let nf = fold_vi(&c.name);
-            nf.contains("trom") || nf.contains("thief")
-        }).min_by_key(|c| (st.cx - c.x).abs() + (st.cy - c.y).abs()).cloned();
+        let thief = st.others.iter().filter(|c| c.char_id < 0 && c.char_id != -st.char_id && !c.is_die && c.hp > 0
+            && !(c.hp <= 1 && c.char_id == self.thief_stuck_id && now_ms < self.thief_stuck_block_until)
+            && {
+                let nf = fold_vi(&c.name);
+                nf.contains("trom") || nf.contains("thief")
+            }).min_by_key(|c| (st.cx - c.x).abs() + (st.cy - c.y).abs()).cloned();
         if let Some(t) = thief {
+            if t.hp <= 1 {
+                if self.thief_stuck_id != t.char_id {
+                    self.thief_stuck_id = t.char_id;
+                    self.thief_stuck_at = now_ms;
+                } else if now_ms - self.thief_stuck_at > 4000 {
+                    self.thief_stuck_block_until = now_ms + 15_000;
+                    self.thief_seen_at = 0;
+                    return;
+                }
+            }
             self.thief_seen_at = now_ms;
-            self.attack_char(st, t.char_id, t.x, t.y, now_ms, out);
+            self.attack_char(st, world, t.char_id, &t.name, t.x, t.y, now_ms, out);
             self.set_state("QUEST", &format!("Đánh {} (K{})", t.name, st.zone_id));
             return;
         }
@@ -354,15 +393,13 @@ impl BotFsm {
             return;
         }
         if let Some(c) = client_here {
-            if (st.cx - c.x).abs() > 60 && now_ms - self.move_at > 1500 {
+            if (st.cx - c.x).abs() > 60 && now_ms - self.move_at > 350 {
                 self.move_at = now_ms;
-                st.cx = c.x;
-                st.cy = c.y;
-                out.push(tx::char_move(false, c.x, Some(c.y)));
+                teleport_to(st, c.x, c.y, true, out);
                 return;
             }
         }
-        self.perform_self_drop_hit(st, now_ms, "nhả vàng", out);
+        self.perform_self_drop_hit(st, world, now_ms, "nhả vàng", out);
     }
 
     pub(super) fn handle_zone_list(&mut self, st: &SessionState, out: &mut Vec<Packet>) {

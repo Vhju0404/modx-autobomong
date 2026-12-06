@@ -98,12 +98,12 @@ namespace Mod.Core
                 && detour != null && detour.Count == 2 && detour[0].ToMap == 3
                 && recovered != null && recovered[0].ToMap == 2);
 
-            // 9. MapRouter.ComputePortalTarget: mep trai/phai + cong treo cao khong bi snapFloor lap vo han
+            // 9. MapRouter.ComputePortalTarget: mep trai/phai (maxX-4 / minX+4 chuan Mod PC) + cong treo cao khong bi snapFloor lap vo han
             var leftPt = MapRouter.ComputePortalTarget(0, 200, 24, 360, false, false, 1200, 360);
             var rightPt = MapRouter.ComputePortalTarget(1176, 200, 1200, 360, false, false, 1200, 360);
             var airPt = MapRouter.ComputePortalTarget(500, 40, 560, 120, false, false, 1200, 360);
             check("MapRouter vat ly cong mep trai/phai & cong treo cao",
-                leftPt.x == 12 && rightPt.x == 1188 && airPt.y == 120);
+                leftPt.x == 20 && rightPt.x == 1180 && airPt.y == 80 && airPt.y >= 40 && airPt.y <= 120);
 
             // 10. GameOps.ComputeStep chia buoc toi da 180px & hoi tu
             int cx = 100, cy = 300, hops = 0;
@@ -230,8 +230,8 @@ namespace Mod.Core
 
                 Char.ischangingMap = false;
                 r.MarkChangingMapByRouter(1000);
-                bool stillLockedBeforeTimeout = Char.ischangingMap && r.OwnsChangingMapFlag && !r.TryRecoverStaleChangingMap(4000);
-                bool clearedOnTimeout = r.TryRecoverStaleChangingMap(6500) && !Char.ischangingMap && !r.OwnsChangingMapFlag;
+                bool stillLockedBeforeTimeout = Char.ischangingMap && r.OwnsChangingMapFlag && !r.TryRecoverStaleChangingMap(6000);
+                bool clearedOnTimeout = r.TryRecoverStaleChangingMap(7100) && !Char.ischangingMap && !r.OwnsChangingMapFlag;
                 check("Hoi quy setChangingMapByRouter: giu co engine, tu xa co router sau timeout",
                     engineFlagPreserved && stillLockedBeforeTimeout && clearedOnTimeout);
             }
@@ -246,6 +246,105 @@ namespace Mod.Core
                 && Array.IndexOf(kaioBack[0].MenuHints, "move") >= 0;
             bool npcsCmdOk = ModHost.OnChatCommand("/npcs");
             check("Hoi quy menu 2 tang 48->45 ({3,0} + move) & lenh chat /npcs", kaio2StepOk && npcsCmdOk);
+
+            // 20. MapCapsule giai ma ten map (-91), phan biet Tram tau vu tru theo hanh tinh & chon duong ngan nhat
+            string[] fakeMaps = new string[112];
+            fakeMaps[1] = "Đồi hoa cúc";
+            fakeMaps[5] = "Đảo Kame";
+            fakeMaps[21] = "Nhà Gôhan";
+            fakeMaps[23] = "Nhà Broly";
+            fakeMaps[24] = "Trạm tàu vũ trụ";
+            fakeMaps[25] = "Trạm tàu vũ trụ";
+            fakeMaps[26] = "Trạm tàu vũ trụ";
+            fakeMaps[47] = "Rừng Karin";
+            fakeMaps[74] = "Đồi hoang";
+            bool capResolveOk = MapCapsule.ResolveCapsuleMapId("Về chỗ cũ", "", fakeMaps, 2) == -1
+                && MapCapsule.ResolveCapsuleMapId("Về nhà", "", fakeMaps, 2) == 23
+                && MapCapsule.ResolveCapsuleMapId("Trạm tàu vũ trụ", "Trái đất", fakeMaps, 2) == 24
+                && MapCapsule.ResolveCapsuleMapId("Trạm tàu vũ trụ", "Namếc", fakeMaps, 2) == 25
+                && MapCapsule.ResolveCapsuleMapId("Trạm tàu vũ trụ", "Xayda", fakeMaps, 2) == 26
+                && MapCapsule.ResolveCapsuleMapId("Rừng Karin", "Trái đất", fakeMaps, 2) == 47;
+            string[] capEntries = { "Về chỗ cũ", "Về nhà", "Đảo Kame", "Trạm tàu vũ trụ", "Rừng Karin" };
+            string[] capPlanets = { "", "", "Trái đất", "Trái đất", "Trái đất" };
+            int directIdx = MapCapsule.SelectBestCapsuleIndex(capEntries, capPlanets, fakeMaps, 2, 99, 47, 12, world, 1000, out int directLand);
+            int shortcutIdx = MapCapsule.SelectBestCapsuleIndex(
+                new[] { "Về chỗ cũ", "Về nhà", "Trạm tàu vũ trụ" },
+                new[] { "", "", "Trái đất" },
+                fakeMaps, 2, 99, 47, 12, world, 1000, out int shortcutLand);
+            check("MapCapsule giai ma -91 + chon diem dap rut gon tuyen",
+                capResolveOk && directIdx == 4 && directLand == 47 && shortcutIdx == 2 && shortcutLand == 24);
+
+            // 21. SessionGuard.EvaluateResourceGate: che do hien cua so cho tai du lieu, che do an bo qua ngay
+            bool resGateOk = SessionGuard.EvaluateResourceGate(false, false, false, false, true, 0, 0) == 0
+                && SessionGuard.EvaluateResourceGate(true, true, true, false, false, 100, 0) == 0
+                && SessionGuard.EvaluateResourceGate(true, false, false, false, true, 200, 0) == 2
+                && SessionGuard.EvaluateResourceGate(true, true, false, false, false, 500, 0) == 1
+                && SessionGuard.EvaluateResourceGate(true, false, false, true, true, 2000, 3000) == 1
+                && SessionGuard.EvaluateResourceGate(true, false, false, true, true, 30000, 26000) == 0;
+            check("SessionGuard.EvaluateResourceGate chong man den thieu tai nguyen", resGateOk);
+
+            // 22. Managed canvas layout + ParseLaunchJson windowWidth/windowHeight + MapRouter probe fallback
+            var laySmall = Program.ComputeManagedCanvasLayout(380, 240, null);
+            var layTiny = Program.ComputeManagedCanvasLayout(180, 120, null);
+            var layFull = Program.ComputeManagedCanvasLayout(1024, 600, null);
+            bool layoutOk = laySmall.zoom == 2 && laySmall.frameW >= 800 && laySmall.frameH >= 480
+                && layTiny.zoom == 2 && layTiny.frameW >= 800 && layTiny.frameH >= 480
+                && layFull.zoom == 2 && layFull.frameW >= 900 && layFull.frameH >= 520;
+            ModConfig.ResetForTest();
+            bool winJsonOk = ModConfig.ParseLaunchJson("{\"windowWidth\":380,\"windowHeight\":240}")
+                && ModConfig.WindowWidth == 380 && ModConfig.WindowHeight == 240;
+            var p0 = MapRouter.ComputePortalTarget(0, 260, 24, 336, false, false, 1200, 336, 0);
+            var p1 = MapRouter.ComputePortalTarget(0, 260, 24, 336, false, false, 1200, 336, 1);
+            var p2 = MapRouter.ComputePortalTarget(0, 260, 24, 336, false, false, 1200, 336, 2);
+            var sky0 = MapRouter.ComputePortalTarget(1060, 0, 1108, 24, false, false, 1200, 360, 0);
+            var sky1 = MapRouter.ComputePortalTarget(1060, 0, 1108, 24, false, false, 1200, 360, 1);
+            var sky2 = MapRouter.ComputePortalTarget(1060, 0, 1108, 24, false, false, 1200, 360, 2);
+            bool probeOk = p0.x == 20 && p0.y == 336 && p1.x == 12 && p1.y == 298 && p2.x == 10 && p2.y == 324
+                && sky0.y == 12 && sky1.y == 22 && sky2.y == 2;
+            check("Managed canvas layout + windowWidth/Height + MapRouter portal probe", layoutOk && winJsonOk && probeOk);
+
+            // 23. Hoi quy zombie disconnect + TransportScr in-world + bounded vertical hop + khoa Cold/Nappa route
+            bool disconnRejected = !SessionGuard.IsInWorldScreenState(true, false, true, false, isConnected: false)
+                && SessionGuard.IsInWorldScreenState(true, false, true, false, isConnected: true)
+                && !SessionGuard.IsInWorldScreenState(false, true, true, false, isConnected: false)
+                && SessionGuard.IsInWorldScreenState(false, true, true, false, isConnected: true)
+                && SessionGuard.IsInWorldScreenState(false, false, true, false, isConnected: true, isTransportScr: true)
+                && !SessionGuard.IsInWorldScreenState(false, false, true, false, isConnected: false, isTransportScr: true);
+            bool boundedHopOk = GameOps.ComputeBoundedStepY(1080, 860, 240, 220, false, false) == 860
+                && GameOps.ComputeBoundedStepY(420, 360, 300, 220, false, false) == 300
+                && GameOps.ComputeBoundedStepY(420, 100, 50, 220, false, false) == 200;
+            bool waitNoticeOk = SessionGuard.ClassifyNotice("Vui lòng chờ 30 giây để đăng nhập lại") == NoticeKind.CooldownWait
+                && SessionGuard.ClassifyNotice("Xin chờ 25 giây") == NoticeKind.CooldownWait
+                && SessionGuard.ClassifyNotice("Tài khoản này đã bị tạm khóa 7 phút.") == NoticeKind.CooldownWait
+                && SessionGuard.ParseWaitSeconds("Tài khoản này đã bị tạm khóa 7 phút.") == 435
+                && SessionGuard.ParseWaitSeconds("Vui lòng chờ 30 giây") == 33;
+            var toFideLowTask = world.FindPath(19, 74, 1000, planet: 2, taskId: 25);
+            var toFideHighTask = world.FindPath(19, 74, 1000, planet: 2, taskId: 32);
+            var coldLocked = world.FindPath(19, 109, 1000, planet: 2, taskId: 28);
+            var coldOpen = world.FindPath(19, 109, 1000, planet: 2, taskId: 31);
+            bool routeSafeOk = toFideLowTask != null && toFideLowTask[0].ToMap == 68 && !toFideLowTask.Exists(e => e.ToMap == 109)
+                && toFideHighTask != null && toFideHighTask[0].ToMap == 68 && !toFideHighTask.Exists(e => e.ToMap == 109)
+                && coldLocked == null && coldOpen != null && coldOpen[0].ToMap == 109;
+            check("Hoi quy disconnect + TransportScr + bounded hop + cooldown + Nappa 19->74 ne Cold", disconnRejected && boundedHopOk && waitNoticeOk && routeSafeOk);
+
+            // 24. TilePathfinder BFS vuot vach da / tang ngam (Map 69/71/73) khong dinh RESET_POINT
+            const int bw = 40, bh = 20;
+            int[] btypes = new int[bw * bh];
+            for (int x = 0; x < bw; x++) btypes[19 * bw + x] = TileMap.T_TOP | TileMap.T_SOLIDGROUND;
+            for (int y = 6; y <= 18; y++) btypes[y * bw + 20] = TileMap.T_SOLIDGROUND | TileMap.T_LEFT | TileMap.T_RIGHT;
+            int pcx = 700, pcy = 456;
+            bool bfsOk = true, bfsDone = false;
+            for (int iter = 0; iter < 25; iter++)
+            {
+                if (!TilePathfinder.TryComputeNextHop(bw, bh, btypes, pcx, pcy, 24, 456, 180, out int pnx, out int pny, out bool pdone))
+                { bfsOk = false; break; }
+                if (System.Math.Abs(pnx - pcx) > 180 || System.Math.Abs(pny - pcy) > 180
+                    || !TilePathfinder.IsSegmentClear(bw, bh, btypes, pcx, pcy, pnx, pny, true))
+                { bfsOk = false; break; }
+                pcx = pnx; pcy = pny;
+                if (pdone) { bfsDone = true; break; }
+            }
+            check("TilePathfinder BFS vuot tuong cao Map 71 <=180px & khong cat tuong", bfsOk && bfsDone && pcx == 24 && pcy == 456);
         }
     }
 }

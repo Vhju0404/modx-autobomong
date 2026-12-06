@@ -417,6 +417,15 @@ func (m *Manager) ArrangeAllWindows() {
 	hwnds := make([]uintptr, 0, len(entries))
 	resolved := make(map[string]uintptr)
 	for _, e := range entries {
+		if m.hub.IsConnected(e.id) {
+			_ = m.hub.SendTo(e.id, protocol.ServerCmd{
+				Cmd: "resize",
+				Data: map[string]int{
+					"width":  cfg.WindowWidth,
+					"height": cfg.WindowHeight,
+				},
+			})
+		}
 		h := e.hwnd
 		if h == 0 {
 			h = launcher.FindMainWindowByPID(e.pid)

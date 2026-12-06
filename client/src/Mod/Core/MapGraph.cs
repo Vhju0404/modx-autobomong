@@ -33,11 +33,12 @@ namespace Mod.Core
         public readonly int TargetX;
         public readonly int TargetY;
         public readonly int RequiredPlanet; // -1 = mọi hành tinh, 0=TĐ, 1=NM, 2=XD
+        public readonly int MinTaskId;      // 0 = không khóa nhiệm vụ
 
         public RouteEdge(int fromMap, int toMap, EdgeKind kind, int cost = 10,
             PortalSide side = PortalSide.Auto, int npcId = -1, string[] menuHints = null,
             int fallbackMenuIndex = -1, int targetX = -1, int targetY = -1, int requiredPlanet = -1,
-            int[] fallbackMenuSteps = null)
+            int[] fallbackMenuSteps = null, int minTaskId = 0)
         {
             FromMap = fromMap;
             ToMap = toMap;
@@ -51,6 +52,7 @@ namespace Mod.Core
             TargetX = targetX;
             TargetY = targetY;
             RequiredPlanet = requiredPlanet;
+            MinTaskId = minTaskId;
         }
 
         public int GetFallbackMenuIndex(int menuStep)
@@ -127,7 +129,7 @@ namespace Mod.Core
             lock (graphLock) penaltyUntil.Clear();
         }
 
-        public List<RouteEdge> FindPath(int startMap, int goalMap, long nowMs, bool allowCapsule = false, int planet = -1)
+        public List<RouteEdge> FindPath(int startMap, int goalMap, long nowMs, bool allowCapsule = false, int planet = -1, int taskId = -1)
         {
             if (startMap == goalMap) return new List<RouteEdge>(0);
 
@@ -159,6 +161,7 @@ namespace Mod.Core
                         RouteEdge e = edges[i];
                         if (e.Kind == EdgeKind.Capsule && !allowCapsule) continue;
                         if (e.RequiredPlanet >= 0 && planet >= 0 && e.RequiredPlanet != planet) continue;
+                        if (e.MinTaskId > 0 && taskId > 0 && taskId < e.MinTaskId) continue;
 
                         int stepCost = e.Cost;
                         if (penaltyUntil.TryGetValue(EdgeKey(e.FromMap, e.ToMap), out long until) && until > nowMs)
@@ -243,24 +246,25 @@ namespace Mod.Core
             RegisterEdge(new RouteEdge(84, 26, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "xayda", "ve" }, fallbackMenuIndex: 0, requiredPlanet: 2));
 
             // 5. Nappa / Fide (68..83, 63..67) qua Thành phố Vegeta (19)
-            RegisterEdge(new RouteEdge(19, 68, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "nappa" }, fallbackMenuIndex: 1));
+            RegisterEdge(new RouteEdge(19, 68, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "nappa" }, fallbackMenuIndex: 1, minTaskId: 22));
             RegisterEdge(new RouteEdge(68, 19, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "vegeta", "xayda", "ve" }, fallbackMenuIndex: 0));
             RegisterChain(new[] { 68, 69, 70, 71, 72, 64, 65, 63, 66, 67, 73, 74, 75, 76, 77, 81, 82, 83, 79, 80 });
 
-            // 6. Hành tinh Cold (105..110): vào nhanh 19->109 qua Cui (NPC 12); nối thông 2 chiều 80<->105 (Núi Khỉ Đỏ <-> Cánh đồng tuyết)
-            //    để mọi map Cold (109->105->80->...->68->19) đều có đường thoát hợp lệ không cần bịa NPC ảo ở 109.
-            RegisterEdge(new RouteEdge(19, 109, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "cold" }, fallbackMenuIndex: 0));
+            // 6. Hành tinh Cold (105..110): vào nhanh 19->109 qua Cui (NPC 12, khóa task <= 30);
+            //    105->80 có chi phí thoát cao (200) để đường sang Nappa (74..83) luôn đi an toàn qua 19->68 thay vì đi tắt qua Cold.
+            RegisterEdge(new RouteEdge(19, 109, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "cold" }, fallbackMenuIndex: 0, minTaskId: 31));
             RegisterChain(new[] { 109, 108, 107, 110, 106 });
             RegisterBidirectionalPortal(109, 105, 10);
             RegisterBidirectionalPortal(109, 106, 10);
             RegisterBidirectionalPortal(106, 107, 10);
             RegisterBidirectionalPortal(108, 105, 10);
-            RegisterBidirectionalPortal(80, 105, 10);
+            RegisterEdge(new RouteEdge(80, 105, EdgeKind.Portal, 40, PortalSide.Right, minTaskId: 31));
+            RegisterEdge(new RouteEdge(105, 80, EdgeKind.Portal, 200, PortalSide.Left));
 
             // 7. Tương Lai (92..103) qua Rừng Bamboo/Dương Xỉ/Nam Kamê (27/28/29) <-> Nhà Bunma Tương Lai (102)
-            RegisterEdge(new RouteEdge(27, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai" }, fallbackMenuIndex: 1));
-            RegisterEdge(new RouteEdge(28, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai" }, fallbackMenuIndex: 1));
-            RegisterEdge(new RouteEdge(29, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai" }, fallbackMenuIndex: 1));
+            RegisterEdge(new RouteEdge(27, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai" }, fallbackMenuIndex: 1, minTaskId: 25));
+            RegisterEdge(new RouteEdge(28, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai" }, fallbackMenuIndex: 1, minTaskId: 25));
+            RegisterEdge(new RouteEdge(29, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai" }, fallbackMenuIndex: 1, minTaskId: 25));
             RegisterEdge(new RouteEdge(102, 27, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "quakhu", "bamboo", "traidat" }, fallbackMenuIndex: 1));
             RegisterChain(new[] { 102, 92, 93, 94, 96, 97, 98, 99, 100, 103 });
 

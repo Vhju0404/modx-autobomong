@@ -60,10 +60,13 @@ namespace ModKit
             Outbound.Enqueue(Encoding.UTF8.GetString(ms.ToArray()));
         }
 
+        public static Action<string> LogMirror { get; set; }
+
         public static void Log(string message)
         {
             if (string.IsNullOrEmpty(message)) return;
             CrashDiagnostics.Mark("mod " + message);
+            try { LogMirror?.Invoke(message); } catch { }
             SendEvent("log", w => w.WriteString("msg", message));
         }
 

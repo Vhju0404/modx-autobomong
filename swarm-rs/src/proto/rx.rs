@@ -17,6 +17,7 @@ pub fn handle_packet(
     now_ms: i64,
 ) -> Vec<Packet> {
     let mut replies = Vec::new();
+    st.last_rx_cmd = pkt.cmd;
     if let Err(e) = dispatch_inner(pkt, st, world, now_ms, &mut replies) {
         let hex: String = pkt.data.iter().take(64).map(|b| format!("{:02x}", b)).collect();
         eprintln!("[RX PARSE ERR] cmd={} len={} err={} hex={}", pkt.cmd, pkt.data.len(), e, hex);
@@ -43,6 +44,16 @@ fn dispatch_inner(
         }
         -28 => handle_not_map(&mut rd, st, world, now_ms, replies)?,
         -30 => handle_sub_command(&mut rd, st, world, replies)?,
+        -91 => {
+            let n = rd.read_i8()?.max(0) as usize;
+            let mut list = Vec::with_capacity(n);
+            for _ in 0..n {
+                let m = rd.read_utf()?;
+                let p = rd.read_utf()?;
+                list.push((m, p));
+            }
+            st.capsule_maps = Some(list);
+        }
         -87 => {
             let vc_data = rd.read_i8()?;
             if let Ok(mut m) = world.meta.write() {
@@ -259,9 +270,16 @@ fn dispatch_inner(
             }
         }
         -105 => {
-            let _max_time = rd.read_i16()?;
-            let _t_type = rd.read_i8()?;
+            let max_time = rd.read_i16()?;
+            let t_type = rd.read_i8()?;
+            let wait_ms = if t_type == 1 {
+                4500
+            } else {
+                (max_time.clamp(1, 30) as i64) * 1000 + 1200
+            };
             st.transport_pending = true;
+            st.transport_sent = false;
+            st.transport_ready_at_ms = now_ms + wait_ms;
         }
         -103 => {
             let act = rd.read_i8()?;
@@ -270,6 +288,8 @@ fn dispatch_inner(
                 let flg = rd.read_i8()?;
                 if cid == st.char_id {
                     st.c_flag = flg;
+                } else if let Some(c) = st.others.iter_mut().find(|o| o.char_id == cid) {
+                    c.c_flag = flg;
                 }
             }
         }

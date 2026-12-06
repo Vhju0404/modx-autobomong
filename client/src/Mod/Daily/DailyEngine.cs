@@ -54,18 +54,23 @@ namespace Mod.Daily
         public int HelperZone = -1;
         public string DispatchPeer = "";
         public string DispatchClients = "";
+        public int TotalHits;
+        public string TargetMob = "";
+        public string ActiveSkill = "";
+
+        private readonly Queue<long> _hitWindowMs = new Queue<long>();
 
         private int _state = S_IDLE;
         private int _goal = G_ACCEPT;
         private string _countDay = "";
         private long _stateAt, _openAt, _pickAt, _teleAt, _goAt, _waitAt, _backoffUntil, _npcSince, _questAt;
-        private long _lastServerGoldProgAt, _cancelBurstAt, _mapEnteredAt;
-        private int _opens, _waitTries, _talkFails, _cancelBurst, _lastMapTracked = -1;
+        private long _lastServerGoldProgAt, _cancelBurstAt, _mapEnteredAt, _lastNavFailSeenAt;
+        private int _opens, _waitTries, _talkFails, _cancelBurst, _lastMapTracked = -1, _navFailCount;
         private bool _complete;
         private string _lastProgressText = "";
         private string _lastLogLine = "";
 
-        private int _qMap = -1, _qZone = -1;
+        private int _qMap = -1;
         private HashSet<int> _qMobs;
         private string _qMobName = "";
         private long _noMobAt, _lastMobZoneAskAt;
@@ -113,6 +118,23 @@ namespace Mod.Daily
 
         public string SpotTag => (Role != ROLE_QUEST && HelperReady && HelperMap >= 0 && HelperZone >= 0) ? (HelperMap + "|" + HelperZone) : "";
 
+        public int GetHitsPerMin(long nowMs)
+        {
+            while (_hitWindowMs.Count > 0 && nowMs - _hitWindowMs.Peek() > 60000L)
+                _hitWindowMs.Dequeue();
+            return _hitWindowMs.Count;
+        }
+
+        private void RecordHit(long nowMs, string targetName, string skillName)
+        {
+            TotalHits++;
+            _hitWindowMs.Enqueue(nowMs);
+            while (_hitWindowMs.Count > 0 && nowMs - _hitWindowMs.Peek() > 60000L)
+                _hitWindowMs.Dequeue();
+            if (!string.IsNullOrEmpty(targetName)) TargetMob = targetName;
+            if (!string.IsNullOrEmpty(skillName)) ActiveSkill = skillName;
+        }
+
         public void ApplyProfileJson(JsonElement el)
         {
             Profile.ApplyJson(el);
@@ -121,7 +143,7 @@ namespace Mod.Daily
             if (Profile.BlackScreenVps) EcoRender.Apply(EcoMode.Blackout);
         }
 
-        public void SyncAccountConfig(int role, string doneDate)
+        public void SyncAccountConfig(int role, string doneDate, int doneCount = -1, int cancelCount = -1)
         {
             int nr = (role >= ROLE_QUEST && role <= ROLE_CLONE) ? role : ROLE_QUEST;
             if (nr != Role)
@@ -132,8 +154,28 @@ namespace Mod.Daily
                 HelperReady = false;
             }
             DoneDay = doneDate ?? "";
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            if (_countDay != today)
+                _countDay = today;
+            if (doneCount > DoneCount) DoneCount = doneCount;
+            if (cancelCount > CancelCount) CancelCount = cancelCount;
             if (string.IsNullOrEmpty(DoneDay) && _state == S_DAYDONE)
                 _state = S_IDLE;
+        }
+
+        public void OnDisconnected()
+        {
+            _openAt = 0;
+            _pickAt = 0;
+            _npcSince = 0;
+            _pendingHit = false;
+            _goldAtHit = -1;
+            _zoneChecked = false;
+            _waitingMobZoneSwitch = false;
+            _wantThiefZones = false;
+            _navFailCount = 0;
+            if (GameScr.isAutoPlay) GameScr.isAutoPlay = false;
+            _bridge.SendEvent("login_status", "Mất kết nối máy chủ -> tự đăng nhập lại...");
         }
 
         public void SetDispatch(string peer, string clients)
@@ -197,6 +239,8 @@ namespace Mod.Daily
                 }
             }
             LogDaily("Tiến độ: " + OneLine(text));
+            if (_state == S_DO && ProgNeed > 0 && ProgDone >= ProgNeed)
+                OnQuestComplete(now);
         }
 
         public void OnZoneListReceived()
@@ -246,9 +290,20 @@ namespace Mod.Daily
                 SetNote("PAUSED", "Tạm dừng");
                 return;
             }
-            if (!GameOps.InGame)
+            if (GameCanvas.currentScreen is TransportScr && Session_ME.gI().isConnected())
             {
-                SetNote("LOGIN", "Đang vào game...");
+                SetNote("TRAVEL", "Đang bay tàu vũ trụ...");
+                return;
+            }
+            if (!GameOps.IsInWorldSession)
+            {
+                FsmLabel = "LOGIN";
+                StatusNote = string.IsNullOrWhiteSpace(ModHost.HudStatus) ? "Đang vào game..." : ModHost.HudStatus;
+                return;
+            }
+            if (Char.isLoadingMap)
+            {
+                // Giữ nguyên trạng thái TRAVEL/QUEST khi đang nạp map mới, không nháy [LOGIN].
                 return;
             }
             if (!Profile.DailyEnabled)
@@ -295,7 +350,9 @@ namespace Mod.Daily
             }
             if (HandleDeath(me, now)) return;
             if (IsRestingFromLag(now)) return;
-            ConsumeDailyBean(me, now);
+            bool isSelfDropGold = _state == S_DO && QuestType == DailyMobDb.T_GOLD && !_farmGold
+                && (Profile.DailyGoldWay == 0 || _fallbackSelf) && TileMap.mapID == _spotMap;
+            ConsumeDailyBean(me, now, isSelfDropGold);
 
             if (now < _backoffUntil)
             {
@@ -308,6 +365,16 @@ namespace Mod.Daily
             {
                 SetNote("TRAVEL", "Đang bay tới Map " + MapRouter.Instance.TargetMapId);
                 return;
+            }
+            if (MapRouter.Instance.LastNavFailAtMs > _lastNavFailSeenAt)
+            {
+                _lastNavFailSeenAt = MapRouter.Instance.LastNavFailAtMs;
+                if (_state == S_DO && MapRouter.Instance.LastNavFailGoal == _qMap && ++_navFailCount >= 2)
+                {
+                    _navFailCount = 0;
+                    CancelQuest(now, "không đi tới được Map " + _qMap);
+                    return;
+                }
             }
 
             CheckNpcStuckWatchdog(now);
@@ -330,174 +397,6 @@ namespace Mod.Daily
                     SetNote("DONE", "Hết NV hôm nay");
                     break;
             }
-        }
-
-        private void CheckNpcStuckWatchdog(long now)
-        {
-            if (_state != S_NPC && _state != S_WAIT) { _npcSince = 0; return; }
-            if (_npcSince == 0) _npcSince = now;
-            if (Profile.DailyNpcStuckSec <= 0) return;
-            long lim = System.Math.Max(30, Profile.DailyNpcStuckSec) * 1000L;
-            if (now - _npcSince <= lim) return;
-            LogDaily("Kẹt ở Bò Mộng quá " + (lim / 1000L) + "s -> thử lại");
-            CloseMenuSafe();
-            MapRouter.Instance.Cancel();
-            _npcSince = 0;
-            _complete = false;
-            _backoffUntil = now + 3000L;
-            StartTalk(G_ACCEPT, now);
-        }
-
-        private void StartTalk(int g, long now)
-        {
-            if (_state != S_NPC && _state != S_WAIT) _npcSince = now;
-            _goal = g;
-            _state = S_NPC;
-            _stateAt = now;
-            _openAt = 0;
-            _pickAt = now - 2000L;
-            _opens = 0;
-            _talkFails = 0;
-        }
-
-        private void TalkToBoMong(Char me, long now)
-        {
-            int map = Profile.DailyNpcMap > 0 ? Profile.DailyNpcMap : 47;
-            int npcId = Profile.DailyNpcId > 0 ? Profile.DailyNpcId : 17;
-            if (TileMap.mapID != map)
-            {
-                CloseMenuSafe();
-                GoMap(map, now);
-                SetNote("TRAVEL", "Bay tới Bò Mộng (" + GoalName[_goal] + ")");
-                return;
-            }
-            if (_npcSince == 0) _npcSince = now;
-            Npc npc = GameOps.FindNpc(npcId);
-            if (npc == null)
-            {
-                SetNote("QUEST", "Tìm NPC Bò Mộng...");
-                return;
-            }
-            if (System.Math.Abs(me.cx - npc.cx) > 60 || System.Math.Abs(me.cy - npc.cy) > 60)
-            {
-                if (now - _teleAt > 800L)
-                {
-                    _teleAt = now;
-                    GameOps.MoveTo(npc.cx, npc.cy, true);
-                }
-                SetNote("QUEST", "Lại gần Bò Mộng...");
-                return;
-            }
-            bool menuShown = GameCanvas.menu != null && GameCanvas.menu.showMenu && GameCanvas.menu.menuItems != null && GameCanvas.menu.menuItems.size() > 0;
-            if (!menuShown)
-            {
-                if (ChatPopup.currChatPopup != null && now - _pickAt >= 750L)
-                {
-                    _pickAt = now;
-                    if (ChatPopup.currChatPopup.cmdNextLine != null) ChatPopup.currChatPopup.cmdNextLine.performAction();
-                    else ChatPopup.currChatPopup = null;
-                    return;
-                }
-                if (now - _pickAt < 2200L) return;
-                if (now - _openAt > 3500L)
-                {
-                    if (_opens >= 5) { TalkFail(now, "Bò Mộng không mở menu"); return; }
-                    _openAt = now;
-                    _opens++;
-                    me.npcFocus = npc;
-                    Service.gI().openMenu(npcId);
-                }
-                SetNote("QUEST", "Nói chuyện Bò Mộng (" + GoalName[_goal] + ")");
-                return;
-            }
-            if (now - _pickAt < 900L) return;
-            MyVector items = GameCanvas.menu.menuItems;
-            string[] caps = new string[items.size()];
-            for (int i = 0; i < items.size(); i++)
-            {
-                Command c = items.elementAt(i) as Command;
-                caps[i] = DailyMobDb.FoldVietnamese(c?.caption ?? "");
-            }
-
-            int idx = -1, what = 0;
-            int claim = FindMenuIndex(caps, "nhanthuong");
-            int cancel = FindMenuIndex(caps, "huynhiemvu");
-            if (cancel < 0) cancel = FindMenuIndex(caps, "huynv");
-            int lvl = FindLevelMenuIndex(caps, Profile.DailyLevel);
-            int detail = FindMenuIndex(caps, "chitietnhiemvu");
-            int menu = FindMenuIndex(caps, "nhiemvuhangngay");
-            if (menu < 0) menu = FindMenuIndex(caps, "hangngay");
-
-            if (_goal == G_CANCEL)
-            {
-                if (cancel >= 0) { idx = cancel; what = 2; }
-                else if (claim >= 0) { idx = claim; what = 1; }
-                else if (menu >= 0) { idx = menu; what = 5; }
-                else if (lvl >= 0 || detail >= 0) { _complete = false; _goal = G_ACCEPT; idx = detail >= 0 ? detail : lvl; what = detail >= 0 ? 4 : 3; }
-            }
-            else
-            {
-                if (claim >= 0) { idx = claim; what = 1; }
-                else if (_goal == G_ACCEPT && detail >= 0) { idx = detail; what = 4; }
-                else if (_goal == G_ACCEPT && lvl >= 0) { idx = lvl; what = 3; }
-                else if (menu >= 0) { idx = menu; what = 5; }
-                else if (_goal == G_CLAIM && (detail >= 0 || lvl >= 0)) { _complete = false; _goal = G_ACCEPT; idx = detail >= 0 ? detail : lvl; what = detail >= 0 ? 4 : 3; }
-            }
-
-            if (idx < 0) { CloseMenuSafe(); TalkFail(now, "Menu thiếu dòng cần"); return; }
-
-            GameCanvas.menu.menuSelectedItem = idx;
-            Service.gI().confirmMenu((short)npcId, (sbyte)idx);
-            CloseMenuSafe();
-            _pickAt = now;
-            _openAt = now;
-            _opens = 0;
-
-            if (what == 1)
-            {
-                DoneCount++;
-                _complete = false;
-                QuestType = DailyMobDb.T_NONE;
-                QuestSummary = "";
-                ProgDone = -1;
-                ProgNeed = -1;
-                _goal = G_ACCEPT;
-                LogDaily("Nhận thưởng thành công (xong " + DoneCount + " NV)");
-                _bridge.SendEvent("daily_quest_done", "Hoàn thành NV Bò Mộng #" + DoneCount);
-            }
-            else if (what == 2)
-            {
-                CancelCount++;
-                QuestType = DailyMobDb.T_NONE;
-                QuestSummary = "";
-                ProgDone = -1;
-                ProgNeed = -1;
-                _goal = G_ACCEPT;
-            }
-            else if (what == 3 || what == 4)
-            {
-                _state = S_WAIT;
-                _waitAt = now;
-            }
-        }
-
-        private void TalkFail(long now, string why)
-        {
-            _opens = 0;
-            _openAt = now;
-            if (++_talkFails >= 3)
-            {
-                LogDaily(why + " (3 lần) -> chờ 60s");
-                _backoffUntil = now + 60000L;
-                _talkFails = 0;
-            }
-        }
-
-        private void WaitQuestText(long now)
-        {
-            if (now - _waitAt < 7000L) { SetNote("QUEST", "Chờ máy chủ báo nhiệm vụ..."); return; }
-            if (++_waitTries >= 4) { _waitTries = 0; _backoffUntil = now + 60000L; }
-            StartTalk(_goal, now);
         }
 
         private void DrainServerTexts(long now)
@@ -526,6 +425,19 @@ namespace Mod.Daily
                 else
                     _bridge.SendEvent("maint_notice", OneLine(raw));
                 return;
+            }
+
+            if (Role == ROLE_QUEST && _state == S_DO)
+            {
+                long[] frLive = DailyMobDb.ParseFraction(raw);
+                if (frLive != null && frLive[1] > 0 && TryApplyLiveFraction(frLive, f, now))
+                {
+                    if (frLive[0] >= frLive[1])
+                    {
+                        OnQuestComplete(now);
+                        return;
+                    }
+                }
             }
 
             bool related = f.Contains("nhiemvu", StringComparison.Ordinal) || f.Contains("bomong", StringComparison.Ordinal) ||
@@ -699,8 +611,9 @@ namespace Mod.Daily
         {
             _fallbackSelf = _zoneGiveUp = _waitingMobZoneSwitch = _wantThiefZones = _refillGoing = false;
             _spotMap = _spotZone = _lastMoveMap = _lastMoveZone = -1;
-            _helperWaitAt = _helperSpotWaitAt = _spotArrive = _zoneTries = 0;
+            _helperWaitAt = _helperSpotWaitAt = _spotArrive = _zoneTries = _navFailCount = 0;
             _lastProgressText = "";
+            if (GameScr.isAutoPlay) GameScr.isAutoPlay = false;
             _goldTryAt.Clear();
             _goldBlockAt.Clear();
             _goldTryCount.Clear();
@@ -736,46 +649,29 @@ namespace Mod.Daily
             return t.Length > 220 ? t.Substring(0, 220) + "..." : t;
         }
 
-        private static int FindMenuIndex(string[] caps, string kw)
+        public static bool IsLiveProgressText(int questType, string folded)
         {
-            for (int i = 0; i < caps.Length; i++)
-                if (!string.IsNullOrEmpty(caps[i]) && caps[i].Contains(kw, StringComparison.Ordinal)) return i;
-            return -1;
-        }
-
-        private static int FindLevelMenuIndex(string[] caps, int level)
-        {
-            int lv = (level >= 0 && level < DailyMobDb.LevelFold.Length) ? level : 2;
-            string w = DailyMobDb.LevelFold[lv];
-            for (int i = 0; i < caps.Length; i++)
-                if (StripLevelPrefix(caps[i]) == w) return i;
-            for (int i = 0; i < caps.Length; i++)
+            if (string.IsNullOrEmpty(folded)) return false;
+            if (folded.Contains("nhiemvu", StringComparison.Ordinal) || folded.Contains("bomong", StringComparison.Ordinal))
+                return true;
+            return questType switch
             {
-                string c = StripLevelPrefix(caps[i]);
-                if (c.StartsWith(w, StringComparison.Ordinal) && c.Length > w.Length && !char.IsLetter(c[w.Length])) return i;
-            }
-            return -1;
+                DailyMobDb.T_MOB => folded.Contains("ha", StringComparison.Ordinal) || folded.Contains("tieudiet", StringComparison.Ordinal) || folded.Contains("danhbai", StringComparison.Ordinal) || folded.Contains("quai", StringComparison.Ordinal),
+                DailyMobDb.T_GOLD => folded.Contains("vang", StringComparison.Ordinal) || folded.Contains("nhat", StringComparison.Ordinal),
+                DailyMobDb.T_KILL => folded.Contains("nguoi", StringComparison.Ordinal) || folded.Contains("danhbai", StringComparison.Ordinal) || folded.Contains("ha", StringComparison.Ordinal),
+                DailyMobDb.T_THIEF => folded.Contains("trom", StringComparison.Ordinal) || folded.Contains("ha", StringComparison.Ordinal),
+                _ => false
+            };
         }
 
-        private static string StripLevelPrefix(string cap)
+        private bool TryApplyLiveFraction(long[] fr, string folded, long now)
         {
-            string c = cap ?? "";
-            string[] prefixes = { "nhiemvu", "muc", "cap", "do" };
-            for (int i = 0; i < prefixes.Length; i++)
-                if (c.StartsWith(prefixes[i], StringComparison.Ordinal) && c.Length > prefixes[i].Length + 1)
-                    c = c.Substring(prefixes[i].Length);
-            return c;
-        }
-
-        private static void CloseMenuSafe()
-        {
-            try
-            {
-                if (GameCanvas.menu != null) GameCanvas.menu.showMenu = false;
-                InfoDlg.hide();
-                ChatPopup.currChatPopup = null;
-            }
-            catch { }
+            if (fr == null || fr.Length < 2 || fr[1] <= 0) return false;
+            if (!IsLiveProgressText(QuestType, folded)) return false;
+            ProgDone = fr[0];
+            ProgNeed = fr[1];
+            _lastServerGoldProgAt = now;
+            return true;
         }
 
         private void CloseQuestPopupIfNeeded(long now)
@@ -788,8 +684,14 @@ namespace Mod.Daily
                     var sb = new StringBuilder();
                     for (int i = 0; i < ChatPopup.serverChatPopUp.says.Length; i++) sb.Append(ChatPopup.serverChatPopUp.says[i]);
                     string fo = DailyMobDb.FoldVietnamese(sb.ToString());
-                    if (fo.Contains("nhiemvu", StringComparison.Ordinal) || fo.Contains("bomong", StringComparison.Ordinal))
+                    if (fo.Contains("nhiemvu", StringComparison.Ordinal)
+                        || fo.Contains("bomong", StringComparison.Ordinal)
+                        || fo.Contains("thongbaokhan", StringComparison.Ordinal)
+                        || fo.Contains("ngocrongonline", StringComparison.Ordinal)
+                        || fo.Contains("baomat", StringComparison.Ordinal))
+                    {
                         ChatPopup.serverChatPopUp.perform(1001, null);
+                    }
                 }
             }
             catch { }

@@ -272,6 +272,25 @@ function renderGlobalChrome() {
     privBtn.textContent = privOn ? '🙈 Đang Che TK' : '👁 Che TK';
   }
 
+  const sizeSel = document.getElementById('topbar-win-size');
+  if (sizeSel && document.activeElement !== sizeSel) {
+    const cfg = window.MX.state.settings || {};
+    const ww = parseInt(cfg.window_width, 10) || 380;
+    const wh = parseInt(cfg.window_height, 10) || 240;
+    const curVal = `${ww}x${wh}`;
+    if (!Array.from(sizeSel.options).some((o) => o.value === curVal)) {
+      let customOpt = sizeSel.querySelector('option[data-custom="1"]');
+      if (!customOpt) {
+        customOpt = document.createElement('option');
+        customOpt.dataset.custom = '1';
+        sizeSel.appendChild(customOpt);
+      }
+      customOpt.value = curVal;
+      customOpt.textContent = `🖥 ${ww}×${wh} (Tùy chỉnh)`;
+    }
+    if (sizeSel.value !== curVal) sizeSel.value = curVal;
+  }
+
   renderLogs();
 }
 
@@ -387,6 +406,32 @@ document.addEventListener('DOMContentLoaded', async () => {
       window.MX.toast(String(err), 'err');
     }
   };
+
+  const topSizeSel = document.getElementById('topbar-win-size');
+  if (topSizeSel) {
+    topSizeSel.onchange = async () => {
+      const parts = String(topSizeSel.value || '').split('x');
+      const w = parseInt(parts[0], 10);
+      const h = parseInt(parts[1], 10);
+      if (!(w >= 180 && h >= 120)) return;
+      try {
+        const nextCfg = Object.assign({}, window.MX.state.settings || {}, {
+          window_width: w,
+          window_height: h,
+        });
+        await window.MX.api.SaveSettings(nextCfg);
+        window.MX.state.settings = nextCfg;
+        await window.MX.api.ArrangeWindows();
+        const sw = document.getElementById('s-w');
+        const sh = document.getElementById('s-h');
+        if (sw) sw.value = String(w);
+        if (sh) sh.value = String(h);
+        window.MX.toast(`Đã chỉnh kích thước cửa sổ: ${w}×${h}`, 'ok');
+      } catch (err) {
+        window.MX.toast(String(err), 'err');
+      }
+    };
+  }
 
   document.getElementById('btn-arrange-grid').onclick = async () => {
     try {

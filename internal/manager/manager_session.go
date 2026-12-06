@@ -7,6 +7,7 @@ import (
 	"hteam/modx-autobomong/internal/protocol"
 	"hteam/modx-autobomong/internal/store"
 	"strings"
+	"time"
 )
 
 // --- Socket Handlers ---
@@ -33,6 +34,10 @@ func (m *Manager) canAcceptHello(accountID, username string, pid int, sig string
 
 	m.mu.Lock()
 	rt := m.getOrCreateRuntimeLocked(accountID)
+	if m.isSwarmPID(pid) && (!rt.Headless || m.swarm == nil || !m.swarm.IsAccountActive(accountID)) {
+		m.mu.Unlock()
+		return false
+	}
 	if rt.Running && rt.PID > 0 && pid > 0 && rt.PID != pid && !m.isSwarmPID(pid) && launcher.IsProcessAlive(rt.PID) {
 		keepPID := rt.PID
 		m.mu.Unlock()
@@ -98,11 +103,22 @@ func (m *Manager) handleHello(accountID, username string, pid int, sig string) {
 		Cmd:  "set_privacy",
 		Data: map[string]bool{"enabled": cfg.PrivacyMode},
 	})
+	m.mu.RLock()
+	todayStr := time.Now().Format("2006-01-02")
+	doneCnt := 0
+	cancelCnt := 0
+	if rt, okCnt := m.runtimes[accountID]; okCnt && rt.DailyCountDay == todayStr {
+		doneCnt = rt.DailyDoneCount
+		cancelCnt = rt.DailyCancelCount
+	}
+	m.mu.RUnlock()
 	_ = m.hub.SendTo(accountID, protocol.ServerCmd{
 		Cmd: "daily_account_sync",
 		Data: map[string]interface{}{
-			"daily_role":      acc.DailyRole,
-			"daily_done_date": acc.DailyDoneDate,
+			"daily_role":         acc.DailyRole,
+			"daily_done_date":    acc.DailyDoneDate,
+			"daily_done_count":   doneCnt,
+			"daily_cancel_count": cancelCnt,
 		},
 	})
 	go m.runDailyDispatch()

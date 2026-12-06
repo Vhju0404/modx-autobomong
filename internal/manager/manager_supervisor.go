@@ -37,6 +37,17 @@ func (m *Manager) tickSupervisor() {
 	// 0. Tự mở khóa Done cho acc đã hết NV Bò Mộng ngày hôm qua khi bước sang ngày mới (treo 24/7!)
 	todayStr := nowTime.Format("2006-01-02")
 	unlockedAny := false
+	m.mu.Lock()
+	for _, rt := range m.runtimes {
+		if rt.DailyCountDay != "" && rt.DailyCountDay != todayStr {
+			rt.DailyCountDay = todayStr
+			rt.DailyDoneCount = 0
+			rt.DailyCancelCount = 0
+			rt.DailyProgDone = 0
+			rt.DailyProgNeed = 0
+		}
+	}
+	m.mu.Unlock()
 	for _, a := range m.store.GetAccounts() {
 		if a.DailyDoneDate != "" && a.DailyDoneDate != todayStr {
 			if a.Done {

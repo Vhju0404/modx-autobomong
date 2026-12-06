@@ -432,10 +432,11 @@ namespace ModKit
             string line1 = $"{me.cName} | {TileMap.mapName} [{TileMap.mapID}] K{TileMap.zoneID} ({me.cx},{me.cy})";
             string tag = ModConfig.Paused ? " [PAUSE]" : (EcoRender.Mode != EcoMode.Full ? $" [{EcoRender.Mode}]" : "");
             string line2 = $"SM:{FormatCompact(me.cPower)} HP:{FormatCompact(me.cHP)}/{FormatCompact(me.cHPFull)} KI:{FormatCompact(me.cMP)}/{FormatCompact(me.cMPFull)} | x{spd} {fps}FPS{tag}";
-            DrawOutlined(g, mFont.tahoma_7b_yellow, line1, 4, 41);
-            DrawOutlined(g, mFont.tahoma_7b_white, line2, 4, 52);
+            int baseY = (Char.vItemTime != null && Char.vItemTime.size() > 0) ? 74 : 42;
+            DrawOutlined(g, mFont.tahoma_7b_yellow, line1, 4, baseY);
+            DrawOutlined(g, mFont.tahoma_7b_white, line2, 4, baseY + 11);
             if (!string.IsNullOrEmpty(HudStatus))
-                DrawOutlined(g, mFont.tahoma_7b_green, HudStatus, 4, 63);
+                DrawOutlined(g, mFont.tahoma_7b_green, HudStatus, 4, baseY + 22);
         }
 
         private static void DrawOutlined(mGraphics g, mFont font, string text, int x, int y)
