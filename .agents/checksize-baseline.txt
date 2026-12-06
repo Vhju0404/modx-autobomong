@@ -1,0 +1,21 @@
+# checksize baseline: cac file cu dang qua dai luc bat dau ap quy tac.
+# File trong danh sach nay chi duoc NHO DI (them toi da -slack dong de noi lenh goi).
+# Tach file xong thi chay lai checksize voi -baseline (chi siet lai, khong noi ra).
+10786	client/AssemblyCSharp/Panel.cs
+8253	client/AssemblyCSharp/Char.cs
+7462	client/AssemblyCSharp/GameScr.cs
+6488	client/AssemblyCSharp/Controller.cs
+3239	client/AssemblyCSharp/Service.cs
+3116	client/AssemblyCSharp/GameCanvas.cs
+1903	client/AssemblyCSharp/Effect_End.cs
+1631	client/AssemblyCSharp/Mob.cs
+1302	client/AssemblyCSharp/Assets.src.f/Controller2.cs
+1250	client/AssemblyCSharp/mGraphics.cs
+1169	client/AssemblyCSharp/mResources.cs
+1041	client/AssemblyCSharp/LoginScr.cs
+1032	client/AssemblyCSharp/BackgroudEffect.cs
+1021	client/AssemblyCSharp/Assets.src.g/RegisterScreen.cs
+1014	client/AssemblyCSharp/ServerListScreen.cs
+917	client/AssemblyCSharp/TField.cs
+881	client/AssemblyCSharp/mFont.cs
+820	client/AssemblyCSharp/TileMap.cs
