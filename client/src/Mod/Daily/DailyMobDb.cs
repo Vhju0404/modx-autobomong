@@ -155,6 +155,8 @@ namespace Mod.Daily
             if ((s.Contains("nhat", StringComparison.Ordinal) && s.Contains("vang", StringComparison.Ordinal)) || s.Contains("nhatvang", StringComparison.Ordinal)) return T_GOLD;
             if (s.Contains("danhbai", StringComparison.Ordinal) || s.Contains("nguoi", StringComparison.Ordinal)) return T_KILL;
             if (s.Contains("vang", StringComparison.Ordinal)) return T_GOLD;
+            if (s.Contains("nhiemvuhangngay", StringComparison.Ordinal) && s.Contains("tai", StringComparison.Ordinal)
+                && (s.Contains("ha", StringComparison.Ordinal) || s.Contains("tieudiet", StringComparison.Ordinal))) return T_MOB;
             return T_NONE;
         }
 

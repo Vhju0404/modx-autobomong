@@ -129,6 +129,9 @@ pub fn classify_quest(folded: &str) -> QuestKind {
     if s.contains("vang") {
         return QuestKind::Gold;
     }
+    if s.contains("nhiemvuhangngay") && s.contains("tai") && (s.contains("ha") || s.contains("tieudiet")) {
+        return QuestKind::Mob;
+    }
     QuestKind::None
 }
 

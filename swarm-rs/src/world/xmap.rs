@@ -7,7 +7,7 @@ use crate::text::fold_vi;
 use crate::world::capsule::{CapsuleNav, CapsuleStep};
 use crate::world::graph::{EdgeKind, MapGraph, PortalSide, RouteEdge};
 use crate::world::pathfind;
-use crate::world::shared::{compute_bounded_step_y, compute_safe_step_y, is_air_map, is_offline_map, SharedWorld};
+use crate::world::shared::{compute_bounded_step_y, is_air_map, is_offline_map, SharedWorld};
 
 /// Per-session navigation controller mirroring `MapRouter.cs`.
 #[derive(Default)]
@@ -28,6 +28,14 @@ pub struct Navigator {
     pub last_fail_ms: i64,
     pub last_fail_goal: Option<u16>,
     pub last_logged_stall_step: u8,
+    pub rp_probed: bool,
+    pub last_progress_ms: i64,
+    pub last_progress_x: i16,
+    pub last_progress_y: i16,
+    pub last_sent_x: i16,
+    pub last_sent_y: i16,
+    pub last_dst_x: i16,
+    pub last_dst_y: i16,
     pub pending_logs: Vec<String>,
     pub capsule: CapsuleNav,
     pub penalties: HashMap<(u16, u16), i64>,
@@ -59,6 +67,8 @@ impl Navigator {
         self.portal_probe_mode = 0;
         self.zone_resync_count = 0;
         self.last_logged_stall_step = 0;
+        self.rp_probed = false;
+        self.last_progress_ms = 0;
         self.last_change_req_ms = 0;
         self.capsule.reset();
     }
@@ -73,6 +83,8 @@ impl Navigator {
         self.portal_probe_mode = 0;
         self.zone_resync_count = 0;
         self.last_logged_stall_step = 0;
+        self.rp_probed = false;
+        self.last_progress_ms = 0;
         self.capsule.reset();
     }
 
@@ -82,6 +94,8 @@ impl Navigator {
         self.portal_probe_mode = 0;
         self.zone_resync_count = 0;
         self.last_logged_stall_step = 0;
+        self.rp_probed = false;
+        self.last_progress_ms = now_ms;
         self.capsule.on_map_changed();
         if self.target_map == Some(map_id) {
             self.cancel();
@@ -133,6 +147,9 @@ impl Navigator {
         if st.is_loading_map || st.is_die || now_ms - st.map_entered_ms < 600 {
             return out;
         }
+        if st.last_reset_point_ms > 0 && now_ms - st.last_reset_point_ms < 350 {
+            return out;
+        }
 
         if matches!(st.map_id, 21..=23)
             && (st.hp_percent() < 70 || st.mp_percent() < 70)
@@ -180,12 +197,29 @@ impl Navigator {
             None => return out,
         };
 
-        if st.reset_point_count >= 12 && edge.kind == EdgeKind::Portal {
+        if self.last_progress_ms == 0 {
+            self.last_progress_ms = now_ms;
+            self.last_progress_x = st.cx;
+            self.last_progress_y = st.cy;
+        } else if (st.cx - self.last_progress_x).abs() + (st.cy - self.last_progress_y).abs() >= 24 {
+            self.last_progress_x = st.cx;
+            self.last_progress_y = st.cy;
+            self.last_progress_ms = now_ms;
+        }
+
+        if st.reset_point_count >= 10 && edge.kind == EdgeKind::Portal {
+            let (mw, mh) = st.map_grid.as_ref().map(|g| (g.pxw(), g.pxh())).unwrap_or((0, 0));
+            let t_me = st.map_grid.as_ref().map(|g| g.tile_type_at_pixel(&st.tile_types, st.cx, st.cy)).unwrap_or(0);
+            let t_to = st.map_grid.as_ref().map(|g| g.tile_type_at_pixel(&st.tile_types, self.last_sent_x, self.last_sent_y)).unwrap_or(0);
             self.pending_logs.push(format!(
-                "NAV_RP_LIMIT map={}->{} rp={} me=({},{}) -> phat canh 30s",
-                st.map_id, edge.to_map, st.reset_point_count, st.cx, st.cy
+                "NAV_RP_LIMIT map={}->{} rp={} me=({},{}) sent=({},{}) dst=({},{}) dim={}x{} t={:x}/{:x} m={} -> phat canh 30s",
+                st.map_id, edge.to_map, st.reset_point_count, st.cx, st.cy,
+                self.last_sent_x, self.last_sent_y, self.last_dst_x, self.last_dst_y,
+                mw, mh, t_me, t_to, self.portal_probe_mode
             ));
             st.reset_point_count = 0;
+            self.rp_probed = false;
+            self.portal_probe_mode = (self.portal_probe_mode + 1) % 3;
             self.penalties.insert((edge.from_map, edge.to_map), now_ms + 30_000);
             self.route.clear();
             self.step_idx = 0;
@@ -197,10 +231,17 @@ impl Navigator {
             }
             return out;
         }
+        if st.reset_point_count >= 4 && edge.kind == EdgeKind::Portal && !self.rp_probed {
+            self.rp_probed = true;
+            self.portal_probe_mode = (self.portal_probe_mode + 1) % 3;
+        }
 
-        if self.step_started_ms > 0 && now_ms - self.step_started_ms >= 6000 {
+        let no_progress = self.last_progress_ms > 0 && now_ms - self.last_progress_ms >= 5500;
+        let hard_timeout = self.step_started_ms > 0 && now_ms - self.step_started_ms >= 22_000;
+        if no_progress || hard_timeout {
             self.step_stalls = self.step_stalls.saturating_add(1);
             self.step_started_ms = now_ms;
+            self.last_progress_ms = now_ms;
             self.last_change_req_ms = 0;
             if self.step_stalls == 1 && edge.kind == EdgeKind::Portal {
                 self.portal_probe_mode = (self.portal_probe_mode + 1) % 3;
@@ -324,20 +365,32 @@ impl Navigator {
             ));
         }
 
-        if now_ms - self.last_change_req_ms < 900 {
+        if now_ms - self.last_change_req_ms < 1100 {
             return;
         }
+        self.last_dst_x = tx;
+        self.last_dst_y = ty;
         let inside_before = is_inside_wp(st.cx, st.cy, &wp, st.map_id);
         if !inside_before {
-            if now_ms - self.last_move_ms < 100 {
+            if now_ms - self.last_move_ms < 165 {
                 return;
             }
             self.last_move_ms = now_ms;
-            if !teleport_to(st, tx, ty, false, out) {
+            let near_portal = (st.cx - tx).abs() <= 140 && (st.cy - ty).abs() <= 140;
+            let hop_cap = if st.reset_point_count >= 2 || near_portal { 48 } else { 96 };
+            let moved_done = teleport_to_capped(st, tx, ty, false, hop_cap, out);
+            self.last_sent_x = st.cx_send;
+            self.last_sent_y = st.cy_send;
+            if !moved_done {
                 return;
             }
         } else {
-            out.push(tx::char_move(false, st.cx, Some(st.cy)));
+            let on_air = st
+                .map_grid
+                .as_ref()
+                .map(|g| g.tile_type_at_pixel(&st.tile_types, st.cx, st.cy) == 0)
+                .unwrap_or(false);
+            out.push(tx::char_move(on_air, st.cx, Some(st.cy)));
             st.cx_send = st.cx;
             st.cy_send = st.cy;
         }
@@ -430,9 +483,8 @@ impl Navigator {
     }
 }
 
-/// High-speed TeaMobi v250 anti-RESET_POINT teleport:
-/// steps `<= 220px` per call (cliff-cleared via `compute_safe_step_y`), returning `false` while in transit;
-/// once within `220px`, snaps cleanly to target with 3-shot settle `(x,y)->(x,y+1)->(x,y)` and returns `true`.
+/// Anti-RESET_POINT bounded movement: uses tile-grid BFS + bounded hop (`<= 120px`, `<= 48px` near portals
+/// or after RESET_POINT) and sends 1 clean `char_move` packet per tick so TeaMobi never rejects entry.
 pub fn teleport_to(
     st: &mut SessionState,
     dst_x: i16,
@@ -440,7 +492,19 @@ pub fn teleport_to(
     snap_floor: bool,
     out: &mut Vec<Packet>,
 ) -> bool {
-    const MAX_SAFE_HOP: i16 = 180;
+    let cap = if st.reset_point_count >= 2 { 48 } else { 96 };
+    teleport_to_capped(st, dst_x, dst_y, snap_floor, cap, out)
+}
+
+pub fn teleport_to_capped(
+    st: &mut SessionState,
+    dst_x: i16,
+    dst_y: i16,
+    snap_floor: bool,
+    max_hop_px: i16,
+    out: &mut Vec<Packet>,
+) -> bool {
+    let max_safe_hop: i16 = max_hop_px.clamp(36, 144);
     let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
     let max_h = st.map_grid.as_ref().map(|g| (g.pxh() - 2).max(20)).unwrap_or(1000);
     let tx = dst_x.clamp(2, max_w);
@@ -460,57 +524,11 @@ pub fn teleport_to(
     let adx = dx.abs();
     let ady = dy.abs();
 
-    if !air {
-        if let Some(grid) = st.map_grid.as_ref() {
-            if let Some((bfs_x, bfs_y, bfs_reached)) =
-                pathfind::find_next_hop(grid, &st.tile_types, st.cx, st.cy, tx, ty, MAX_SAFE_HOP)
-            {
-                if !bfs_reached {
-                    let nx = bfs_x.clamp(2, max_w);
-                    let ny = bfs_y.clamp(2, max_h);
-                    st.cdir = if nx >= st.cx { 1 } else { -1 };
-                    let y_changed = ny != st.cy;
-                    st.cx = nx;
-                    st.cy = ny;
-                    st.cx_send = nx;
-                    st.cy_send = ny;
-                    let on_air = grid.tile_type_at_pixel(&st.tile_types, nx, ny) == 0;
-                    out.push(tx::char_move(on_air, nx, if y_changed { Some(ny) } else { None }));
-                    return false;
-                }
-            } else if adx > MAX_SAFE_HOP || ady > MAX_SAFE_HOP {
-                let nx = (st.cx + dx.clamp(-MAX_SAFE_HOP, MAX_SAFE_HOP)).clamp(2, max_w);
-                let raw_ny = (st.cy + dy.clamp(-MAX_SAFE_HOP, MAX_SAFE_HOP)).clamp(2, max_h);
-                let mid_x = (st.cx + nx) / 2;
-                let surface_y = grid
-                    .find_floor_y(&st.tile_types, nx, 24)
-                    .min(grid.find_floor_y(&st.tile_types, mid_x, 24));
-                let ny = compute_bounded_step_y(st.cy, raw_ny, surface_y, MAX_SAFE_HOP, false, air).clamp(2, max_h);
-                st.cdir = if nx >= st.cx { 1 } else { -1 };
-                let y_changed = ny != st.cy;
-                st.cx = nx;
-                st.cy = ny;
-                st.cx_send = nx;
-                st.cy_send = ny;
-                let on_air = grid.tile_type_at_pixel(&st.tile_types, nx, ny) == 0;
-                out.push(tx::char_move(on_air, nx, if y_changed { Some(ny) } else { None }));
-                return false;
-            }
-        } else if adx > MAX_SAFE_HOP || ady > MAX_SAFE_HOP {
-            let nx = (st.cx + dx.clamp(-MAX_SAFE_HOP, MAX_SAFE_HOP)).clamp(2, max_w);
-            let ny = (st.cy + dy.clamp(-MAX_SAFE_HOP, MAX_SAFE_HOP)).clamp(2, max_h);
-            st.cdir = if nx >= st.cx { 1 } else { -1 };
-            let y_changed = ny != st.cy;
-            st.cx = nx;
-            st.cy = ny;
-            st.cx_send = nx;
-            st.cy_send = ny;
-            out.push(tx::char_move(false, nx, if y_changed { Some(ny) } else { None }));
-            return false;
-        }
-    } else if adx > MAX_SAFE_HOP || ady > MAX_SAFE_HOP {
-        let nx = (st.cx + dx.clamp(-MAX_SAFE_HOP, MAX_SAFE_HOP)).clamp(2, max_w);
-        let ny = (st.cy + dy.clamp(-MAX_SAFE_HOP, MAX_SAFE_HOP)).clamp(2, max_h);
+    // If server spawned player outside grid bounds (e.g. Map 66 cy=672 on dim=1680x528),
+    // step smoothly back into bounds <= max_safe_hop instead of leaping >200px in one packet.
+    if st.cy > max_h || st.cx > max_w {
+        let nx = if st.cx > max_w { (st.cx - max_safe_hop).max(max_w) } else { st.cx };
+        let ny = if st.cy > max_h { (st.cy - max_safe_hop).max(max_h) } else { st.cy };
         st.cdir = if nx >= st.cx { 1 } else { -1 };
         let y_changed = ny != st.cy;
         st.cx = nx;
@@ -521,24 +539,88 @@ pub fn teleport_to(
         return false;
     }
 
-    st.cdir = if tx >= st.cx { 1 } else { -1 };
-    st.cx = tx;
-    st.cy = ty;
-    st.cx_send = tx;
-    st.cy_send = ty;
+    if !air {
+        if let Some(grid) = st.map_grid.as_ref() {
+            if let Some((bfs_x, bfs_y, bfs_reached)) =
+                pathfind::find_next_hop(grid, &st.tile_types, st.cx, st.cy, tx, ty, max_safe_hop)
+            {
+                if !bfs_reached {
+                    let nx = bfs_x
+                        .clamp(st.cx.saturating_sub(max_safe_hop), st.cx.saturating_add(max_safe_hop))
+                        .clamp(2, max_w);
+                    let ny = bfs_y
+                        .clamp(st.cy.saturating_sub(max_safe_hop), st.cy.saturating_add(max_safe_hop))
+                        .clamp(2, max_h);
+                    st.cdir = if nx >= st.cx { 1 } else { -1 };
+                    let y_changed = ny != st.cy;
+                    st.cx = nx;
+                    st.cy = ny;
+                    st.cx_send = nx;
+                    st.cy_send = ny;
+                    let on_air = grid.tile_type_at_pixel(&st.tile_types, nx, ny) == 0;
+                    out.push(tx::char_move(on_air, nx, if y_changed { Some(ny) } else { None }));
+                    return false;
+                }
+            } else if adx > max_safe_hop || ady > max_safe_hop {
+                let nx = (st.cx + dx.clamp(-max_safe_hop, max_safe_hop)).clamp(2, max_w);
+                let raw_ny = (st.cy + dy.clamp(-max_safe_hop, max_safe_hop)).clamp(2, max_h);
+                let mid_x = (st.cx + nx) / 2;
+                let surface_y = grid
+                    .find_floor_y(&st.tile_types, nx, 24)
+                    .min(grid.find_floor_y(&st.tile_types, mid_x, 24));
+                let ny = compute_bounded_step_y(st.cy, raw_ny, surface_y, max_safe_hop, false, air).clamp(2, max_h);
+                st.cdir = if nx >= st.cx { 1 } else { -1 };
+                let y_changed = ny != st.cy;
+                st.cx = nx;
+                st.cy = ny;
+                st.cx_send = nx;
+                st.cy_send = ny;
+                let on_air = grid.tile_type_at_pixel(&st.tile_types, nx, ny) == 0;
+                out.push(tx::char_move(on_air, nx, if y_changed { Some(ny) } else { None }));
+                return false;
+            }
+        } else if adx > max_safe_hop || ady > max_safe_hop {
+            let nx = (st.cx + dx.clamp(-max_safe_hop, max_safe_hop)).clamp(2, max_w);
+            let ny = (st.cy + dy.clamp(-max_safe_hop, max_safe_hop)).clamp(2, max_h);
+            st.cdir = if nx >= st.cx { 1 } else { -1 };
+            let y_changed = ny != st.cy;
+            st.cx = nx;
+            st.cy = ny;
+            st.cx_send = nx;
+            st.cy_send = ny;
+            out.push(tx::char_move(false, nx, if y_changed { Some(ny) } else { None }));
+            return false;
+        }
+    } else if adx > max_safe_hop || ady > max_safe_hop {
+        let nx = (st.cx + dx.clamp(-max_safe_hop, max_safe_hop)).clamp(2, max_w);
+        let ny = (st.cy + dy.clamp(-max_safe_hop, max_safe_hop)).clamp(2, max_h);
+        st.cdir = if nx >= st.cx { 1 } else { -1 };
+        let y_changed = ny != st.cy;
+        st.cx = nx;
+        st.cy = ny;
+        st.cx_send = nx;
+        st.cy_send = ny;
+        out.push(tx::char_move(true, nx, if y_changed { Some(ny) } else { None }));
+        return false;
+    }
+
+    let nx = tx.clamp(st.cx.saturating_sub(max_safe_hop), st.cx.saturating_add(max_safe_hop)).clamp(2, max_w);
+    let ny = ty.clamp(st.cy.saturating_sub(max_safe_hop), st.cy.saturating_add(max_safe_hop)).clamp(2, max_h);
+    let arrived = nx == tx && ny == ty;
+    st.cdir = if nx >= st.cx { 1 } else { -1 };
+    st.cx = nx;
+    st.cy = ny;
+    st.cx_send = nx;
+    st.cy_send = ny;
 
     let on_air = st
         .map_grid
         .as_ref()
-        .map(|g| g.tile_type_at_pixel(&st.tile_types, tx, ty) == 0)
+        .map(|g| g.tile_type_at_pixel(&st.tile_types, nx, ny) == 0)
         .unwrap_or(false);
 
-    if adx >= 80 || ady >= 80 {
-        let y_alt = if ty > 2 { ty - 1 } else { (ty + 1).min(max_h) };
-        out.push(tx::char_move(on_air, tx, Some(y_alt)));
-    }
-    out.push(tx::char_move(on_air, tx, Some(ty)));
-    true
+    out.push(tx::char_move(on_air, nx, Some(ny)));
+    arrived
 }
 
 /// Mirror `MapRouter.ComputePortalTarget`: stays inside `[minX..maxX, minY..maxY]`, respects engine
@@ -569,45 +651,39 @@ pub fn compute_portal_target(
     let is_right_edge = !is_enter && !is_offline && map_w > 120 && min_x >= map_w - 60;
     let tx = if is_left_edge {
         match probe_mode {
-            1 => ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x),
-            2 => (min_x + 4).clamp(safe_lo_x, safe_hi_x),
+            2 => ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x),
             _ => (max_x - 4).clamp(safe_lo_x, safe_hi_x),
         }
     } else if is_right_edge {
         match probe_mode {
-            1 => ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x),
-            2 => (max_x - 4).clamp(safe_lo_x, safe_hi_x),
+            2 => ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x),
             _ => (min_x + 4).clamp(safe_lo_x, safe_hi_x),
         }
     } else {
         ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x)
     };
 
-    let mid_y = (min_y + max_y) / 2;
     let floor_inside = !is_enter && !is_offline && floor_y >= min_y && floor_y <= max_y;
     let eff_max_y = if floor_inside { floor_y } else { max_y };
+    let mid_y = (min_y + eff_max_y) / 2;
     let ty = match probe_mode {
         1 => {
-            if eff_max_y > min_y + 24 {
-                (min_y + eff_max_y) / 2
+            if floor_inside {
+                floor_y
+            } else if eff_max_y > min_y + 24 {
+                (eff_max_y - 12).clamp(min_y, eff_max_y)
             } else {
                 (eff_max_y - 2).clamp(min_y, eff_max_y)
             }
         }
         2 => {
-            if eff_max_y > min_y + 24 {
-                (eff_max_y - 12).clamp(min_y, eff_max_y)
-            } else {
+            if eff_max_y > min_y + 4 {
                 (min_y + 2).clamp(min_y, eff_max_y)
-            }
-        }
-        _ => {
-            if floor_inside {
-                floor_y
             } else {
                 mid_y
             }
         }
+        _ => mid_y,
     };
     (tx, ty)
 }
@@ -619,101 +695,61 @@ fn is_inside_wp(cx: i16, cy: i16, wp: &crate::state::Waypoint, map_id: u16) -> b
     cx >= wp.min_x && cx <= wp.max_x && cy >= wp.min_y && cy <= wp.max_y
 }
 
-/// Bounded movement step mirroring `GameOps.MoveToward` + `ComputeSafeStepY` (Vực maima cliff clear).
-pub fn move_toward(
-    st: &mut SessionState,
-    dst_x: i16,
-    dst_y: i16,
-    max_step: i16,
-    exact: bool,
-    now_ms: i64,
-    last_move_ms: &mut i64,
-    out: &mut Vec<Packet>,
-) -> bool {
-    let dx = dst_x - st.cx;
-    let dy = dst_y - st.cy;
-    let dist = dx.abs() + dy.abs();
-    if dist <= if exact { 4 } else { 36 } {
-        return true;
-    }
-    if now_ms - *last_move_ms < 140 {
-        return false;
-    }
-    *last_move_ms = now_ms;
-
-    let step = max_step.max(36);
-    let (nx, raw_ny, is_final) = if dx.abs() <= step && dy.abs() <= step {
-        (dst_x, dst_y, true)
-    } else {
-        let ratio = (step as f32) / ((dx.abs().max(dy.abs())).max(1) as f32);
-        (
-            st.cx + ((dx as f32) * ratio) as i16,
-            st.cy + ((dy as f32) * ratio) as i16,
-            false,
-        )
-    };
-
-    let surface_y = st
-        .map_grid
-        .as_ref()
-        .map(|g| g.find_floor_y(&st.tile_types, nx, raw_ny))
-        .unwrap_or(raw_ny);
-    let ny = if is_final && exact {
-        raw_ny
-    } else {
-        compute_safe_step_y(raw_ny, surface_y, is_final && exact, is_air_map(st.map_id))
-    };
-
-    st.cdir = if nx >= st.cx { 1 } else { -1 };
-    let y_changed = ny != st.cy;
-    st.cx = nx;
-    st.cy = ny;
-    st.cx_send = nx;
-    st.cy_send = ny;
-    let on_air = st
-        .map_grid
-        .as_ref()
-        .map(|g| g.tile_type_at_pixel(&st.tile_types, nx, ny) == 0)
-        .unwrap_or(false);
-    out.push(tx::char_move(on_air, nx, if y_changed { Some(ny) } else { None }));
-    is_final
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn teleport_to_steps_at_180px_and_settles_safely() {
+    fn out_of_bounds_spawn_steps_smoothly_no_200px_leap() {
+        let mut st = SessionState::default();
+        st.map_id = 66;
+        st.map_grid = Some(std::sync::Arc::new(crate::world::shared::MapGrid {
+            tmw: 70,
+            tmh: 22,
+            maps: vec![0; 70 * 22],
+        }));
+        st.tile_types = vec![0; 70 * 22];
+        st.cx = 1180;
+        st.cy = 672; // Map 66 real spawn > pxh(528)
+        let mut out = Vec::new();
+        assert!(!teleport_to_capped(&mut st, 1660, 360, false, 48, &mut out));
+        assert_eq!((st.cx, st.cy), (1180, 624));
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn teleport_to_steps_at_96px_single_packet_no_burst() {
         let mut st = SessionState::default();
         st.cx = 100;
         st.cy = 300;
         let mut out = Vec::new();
-        // >180px -> 1 bounded step of 180px (returns false)
-        assert!(!teleport_to(&mut st, 420, 300, false, &mut out));
+        // >96px -> 1 bounded step of 96px (returns false)
+        assert!(!teleport_to(&mut st, 280, 300, false, &mut out));
+        assert_eq!(out.len(), 1);
+        assert_eq!((st.cx, st.cy), (196, 300));
+
+        // Remaining 84px (<=96px) -> 1 clean packet (returns true)
+        out.clear();
+        assert!(teleport_to(&mut st, 280, 300, false, &mut out));
         assert_eq!(out.len(), 1);
         assert_eq!((st.cx, st.cy), (280, 300));
 
-        // Remaining 140px (<=180px, >=80px) -> 2-shot settle (returns true)
+        // After 2 RESET_POINTs -> adaptive 48px walk pace
+        st.reset_point_count = 2;
         out.clear();
-        assert!(teleport_to(&mut st, 420, 300, false, &mut out));
-        assert_eq!(out.len(), 2);
-        assert_eq!((st.cx, st.cy), (420, 300));
-
-        // Short <80px -> 1-shot (returns true)
-        out.clear();
-        assert!(teleport_to(&mut st, 450, 300, false, &mut out));
+        assert!(!teleport_to(&mut st, 450, 300, false, &mut out));
         assert_eq!(out.len(), 1);
-        assert_eq!((st.cx, st.cy), (450, 300));
+        assert_eq!((st.cx, st.cy), (328, 300));
     }
 
     #[test]
     fn portal_target_and_bounded_step_y_match_csharp() {
-        assert_eq!(compute_portal_target(0, 260, 24, 336, false, false, 1200, 336, 0), (20, 336));
-        assert_eq!(compute_portal_target(0, 260, 24, 336, false, false, 1200, 336, 1), (12, 298));
-        assert_eq!(compute_portal_target(0, 260, 24, 336, false, false, 1200, 336, 2), (10, 324));
+        assert_eq!(compute_portal_target(0, 260, 24, 336, false, false, 1200, 336, 0), (20, 298));
+        assert_eq!(compute_portal_target(0, 260, 24, 336, false, false, 1200, 336, 1), (20, 336));
+        assert_eq!(compute_portal_target(0, 260, 24, 336, false, false, 1200, 336, 2), (12, 262));
+        assert_eq!(compute_portal_target(1176, 260, 1200, 336, false, false, 1200, 336, 0), (1180, 298));
         // Map 66 edge case: floor_y=336 == min_y of wp (336..360) -> never dip underground to 358!
-        assert_eq!(compute_portal_target(0, 336, 24, 360, false, false, 1200, 336, 1).1, 336);
+        assert_eq!(compute_portal_target(0, 336, 24, 360, false, false, 1200, 336, 0).1, 336);
         assert_eq!(compute_portal_target(1060, 0, 1108, 24, false, false, 1200, 360, 0).1, 12);
         assert_eq!(compute_portal_target(1060, 0, 1108, 24, false, false, 1200, 360, 1).1, 22);
         assert_eq!(compute_portal_target(1060, 0, 1108, 24, false, false, 1200, 360, 2).1, 2);

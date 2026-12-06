@@ -85,7 +85,7 @@ namespace Mod.Daily
         }
 
         public static bool ShouldSnapFloor(int targetY, int floorY, int rangeY)
-            => floorY > 0 && System.Math.Abs(floorY - targetY) <= System.Math.Max(24, rangeY - 16);
+            => floorY > 0 && System.Math.Abs(floorY - targetY) <= 24;
 
         private void ConsumeDailyBean(Char me, long now, bool isSelfDropGold = false)
         {
@@ -130,8 +130,8 @@ namespace Mod.Daily
             long gameNow = mSystem.currentTimeMillis();
             Skill s = ChooseAttackSkill(me, gameNow);
             Skill rangeSkill = s ?? me.myskill;
-            int rx = rangeSkill != null ? System.Math.Max(70, rangeSkill.dx * 3 / 2) : 85;
-            int ry = rangeSkill != null ? System.Math.Max(70, rangeSkill.dy + 30) : 85;
+            int rx = rangeSkill != null ? System.Math.Clamp(rangeSkill.dx - 8, 32, 96) : 48;
+            int ry = rangeSkill != null ? System.Math.Clamp(rangeSkill.dy - 8, 32, 72) : 48;
             if (System.Math.Abs(me.cx - m.x) > rx || System.Math.Abs(me.cy - m.y) > ry)
             {
                 if (now - _moveAt > 65L)
@@ -165,8 +165,8 @@ namespace Mod.Daily
             long gameNow = mSystem.currentTimeMillis();
             Skill s = ChooseAttackSkill(me, gameNow);
             Skill rangeSkill = s ?? me.myskill;
-            int rx = rangeSkill != null ? System.Math.Max(70, rangeSkill.dx * 3 / 2) : 85;
-            int ry = rangeSkill != null ? System.Math.Max(70, rangeSkill.dy + 30) : 85;
+            int rx = rangeSkill != null ? System.Math.Clamp(rangeSkill.dx - 8, 32, 96) : 48;
+            int ry = rangeSkill != null ? System.Math.Clamp(rangeSkill.dy - 8, 32, 72) : 48;
             if (System.Math.Abs(me.cx - target.cx) > rx || System.Math.Abs(me.cy - target.cy) > ry)
             {
                 if (now - _moveAt > 65L)

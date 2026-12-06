@@ -349,6 +349,7 @@ fn dispatch_inner(
             st.cx_send = rx;
             st.cy_send = ry;
             st.reset_point_count += 1;
+            st.last_reset_point_ms = now_ms;
         }
         38 => {
             let npc_id = rd.read_i16()?;

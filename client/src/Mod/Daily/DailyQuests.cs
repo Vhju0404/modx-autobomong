@@ -149,17 +149,25 @@ namespace Mod.Daily
                 if (Profile.DailyMobZoneMode == 0)
                 {
                     int others = CountOtherPlayers(me);
+                    bool hasBoss = HasHostileBossInZone(me);
                     bool hasMobNow = FindNearestAliveMob(me, mobs) != null;
-                    bool crowded = others > 2 || (TileMap.zoneID == 0 && others >= 1);
+                    bool crowded = others > 2 || (TileMap.zoneID == 0 && (others >= 1 || _deaths >= 1));
                     bool emptyLowZone = !hasMobNow && TileMap.zoneID <= 1 && !(map >= 63 && map <= 83 && TileMap.zoneID == 1);
-                    if (crowded || emptyLowZone)
+                    if (hasBoss || crowded || emptyLowZone)
                     {
                         _lastMobZoneAskAt = now;
                         RequestQuietZoneSwitch();
-                        SetNote("ZONE", crowded ? $"Khu đông ({others + 1} người) -> tìm khu vắng" : "Hết quái -> tìm khu vắng");
+                        SetNote("ZONE", hasBoss ? "Có Boss -> đổi khu vắng" : (crowded ? $"Khu đông ({others + 1} người) -> tìm khu vắng" : "Hết quái -> tìm khu vắng"));
                         return;
                     }
                 }
+            }
+            if (Profile.DailyMobZoneMode == 0 && HasHostileBossInZone(me) && now - _lastMobZoneAskAt > 5000L)
+            {
+                _lastMobZoneAskAt = now;
+                RequestQuietZoneSwitch();
+                SetNote("ZONE", "Boss vừa ra -> né sang khu khác");
+                return;
             }
             if (pickGoldFirst && TryPickGoldOnGround(me, now, false)) return;
 

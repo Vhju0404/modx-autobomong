@@ -204,11 +204,15 @@ namespace Mod.Core
             int bestTotal = walkSteps > 0 ? walkSteps : int.MaxValue;
             int g = System.Math.Clamp(gender, 0, 2);
 
+            bool goalInCold = goalMapId >= 105 && goalMapId <= 110;
+            bool goalInFuture = goalMapId >= 92 && goalMapId <= 103;
             for (int i = 0; i < mapEntries.Length; i++)
             {
                 string planet = (planetEntries != null && i < planetEntries.Length) ? planetEntries[i] : "";
                 int land = ResolveCapsuleMapId(mapEntries[i], planet, tileMapNames, g);
                 if (land < 0 || land == curMapId) continue;
+                if (!goalInCold && land >= 105 && land <= 110) continue;
+                if (!goalInFuture && land >= 92 && land <= 103) continue;
 
                 int total;
                 if (land == goalMapId)
@@ -219,6 +223,10 @@ namespace Mod.Core
                 {
                     List<RouteEdge> tail = graph.FindPath(land, goalMapId, nowMs, allowCapsule: false, planet: g, taskId: taskId);
                     if (tail == null || tail.Count == 0) continue;
+                    bool hasTrapEdge = false;
+                    for (int k = 0; k < tail.Count; k++)
+                        if (tail[k].Cost >= 200) { hasTrapEdge = true; break; }
+                    if (hasTrapEdge) continue;
                     total = 1 + tail.Count;
                 }
 

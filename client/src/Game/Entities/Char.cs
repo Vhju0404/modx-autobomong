@@ -2449,7 +2449,7 @@ public class Char : IMapObject
 						InfoDlg.showWait();
 						return;
 					}
-					if (statusMe != 4 && Res.abs(cx - cxSend) + Res.abs(cy - cySend) >= 70 && cy - cySend <= 0 && me)
+					if (statusMe != 4 && !Mod.Core.GameOps.IsPhysicsSuspended() && Res.abs(cx - cxSend) + Res.abs(cy - cySend) >= 70 && cy - cySend <= 0 && me)
 					{
 						Service.gI().charMove();
 					}
@@ -2775,6 +2775,13 @@ public class Char : IMapObject
 						}
 					}
 				}
+				if (me && !isDie && statusMe != 16 && Mod.Core.GameOps.IsPhysicsSuspended())
+				{
+					cvx = 0;
+					cvy = 0;
+					cf = 0;
+				}
+				else
 				switch (statusMe)
 				{
 				case 1:
@@ -3326,6 +3333,7 @@ public class Char : IMapObject
 
 	public void setResetPoint(int x, int y)
 	{
+		Mod.Core.GameOps.NotifyResetPoint();
 		InfoDlg.hide();
 		currentMovePoint = null;
 		int num = cx - x;

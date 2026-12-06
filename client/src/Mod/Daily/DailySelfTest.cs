@@ -36,9 +36,12 @@ namespace Mod.Daily
                     DailyEngine.IsLiveProgressText(DailyMobDb.T_MOB, fLiveKill)
                     && frLive != null && frLive[0] == 3 && frLive[1] == 25);
 
+                string fTaiBanner = DailyMobDb.FoldVietnamese("Nhiệm vụ hàng ngày: Hạ 17/20 Lính tai dài tại Đồi cây Fide");
                 check("Daily.FlyingMobNoSnapAndSelfDropNoBean",
                     DailyEngine.ShouldSnapFloor(336, 336, 85)
+                    && !DailyEngine.ShouldSnapFloor(276, 336, 85)
                     && !DailyEngine.ShouldSnapFloor(140, 336, 85)
+                    && DailyMobDb.ClassifyQuestText(fTaiBanner) == DailyMobDb.T_MOB
                     && DailyEngine.ShouldEatBeanInTick(false, 15, 80, 20)
                     && !DailyEngine.ShouldEatBeanInTick(true, 15, 80, 20)
                     && DailyEngine.ShouldEatBeanInTick(true, 15, 3, 20));

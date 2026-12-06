@@ -109,6 +109,10 @@ impl BotFsm {
     }
 
     pub(super) fn start_talk(&mut self, goal: NpcGoal, now_ms: i64) {
+        let npc_map = if self.profile.daily_npc_map > 0 { self.profile.daily_npc_map as u16 } else { 47 };
+        if self.nav.target_map.is_some() && self.nav.target_map != Some(npc_map) {
+            self.nav.cancel();
+        }
         if self.state != DailyState::Npc && self.state != DailyState::Wait {
             self.npc_since = 0;
         }

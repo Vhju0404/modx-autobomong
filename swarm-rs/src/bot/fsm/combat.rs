@@ -104,8 +104,8 @@ impl BotFsm {
         hp_pct <= pct || mp_pct <= pct
     }
 
-    pub(super) fn should_snap_floor(target_y: i16, floor_y: i16, range_y: i16) -> bool {
-        floor_y > 0 && (floor_y - target_y).abs() <= (range_y - 16).max(24)
+    pub(super) fn should_snap_floor(target_y: i16, floor_y: i16, _range_y: i16) -> bool {
+        floor_y > 0 && (floor_y - target_y).abs() <= 24
     }
 
     pub(super) fn consume_bean(&mut self, st: &SessionState, world: &Arc<SharedWorld>, now_ms: i64, is_self_drop_gold: bool, out: &mut Vec<Packet>) {
@@ -169,10 +169,10 @@ impl BotFsm {
         let sk_opt = self.pick_ready_skill(st, world, now_ms);
         let (rx, ry) = sk_opt
             .as_ref()
-            .map(|s| ((s.dx * 3 / 2).max(70), (s.dy + 30).max(70)))
-            .unwrap_or((85, 85));
+            .map(|s| ((s.dx - 8).clamp(32, 96), (s.dy - 8).clamp(32, 72)))
+            .unwrap_or((48, 48));
         if (st.cx - m.x).abs() > rx || (st.cy - m.y).abs() > ry {
-            if now_ms - self.move_at > 65 {
+            if now_ms - self.move_at > 110 {
                 self.move_at = now_ms;
                 let floor_y = st
                     .map_grid
@@ -191,6 +191,31 @@ impl BotFsm {
         };
         if now_ms - self.hit_at < 180 {
             return;
+        }
+        if self.mob_track_id == Some(m.mob_id) {
+            if m.hp < self.mob_track_hp {
+                self.mob_track_hp = m.hp;
+                self.mob_stale_hits = 0;
+            } else {
+                self.mob_stale_hits = self.mob_stale_hits.saturating_add(1);
+                if self.mob_stale_hits == 4 {
+                    st.selected_skill_tpl = -1;
+                    teleport_to(st, m.x, m.y, false, out);
+                } else if self.mob_stale_hits >= 10 {
+                    self.mob_ignore_until.insert(m.mob_id, now_ms + 8000);
+                    self.mob_track_id = None;
+                    self.mob_stale_hits = 0;
+                    self.log_daily(format!(
+                        "COMBAT_SKIP mob={} ({},{}) me=({},{}) hp={} sk={}(dx={})",
+                        m.mob_id, m.x, m.y, st.cx, st.cy, m.hp, sk.template_id, sk.dx
+                    ));
+                    return;
+                }
+            }
+        } else {
+            self.mob_track_id = Some(m.mob_id);
+            self.mob_track_hp = m.hp;
+            self.mob_stale_hits = 0;
         }
         let tpl = sk.template_id as i16;
         if st.selected_skill_tpl != tpl {

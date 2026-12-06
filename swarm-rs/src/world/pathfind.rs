@@ -74,8 +74,15 @@ pub fn find_next_hop(
         return None;
     }
     let hop = max_hop_px.clamp(48, 200);
-    if (dst_x - cur_x).abs() <= hop
-        && (dst_y - cur_y).abs() <= hop
+    let dx = (dst_x - cur_x).abs();
+    let dy = (dst_y - cur_y).abs();
+    if dx <= 4 && dy <= 4 {
+        return Some((dst_x, dst_y, true));
+    }
+    let is_axis_or_tiny = dx <= 16 || dy <= 16 || (dx <= 24 && dy <= 24);
+    if is_axis_or_tiny
+        && dx <= hop
+        && dy <= hop
         && is_segment_clear(grid, types, cur_x, cur_y, dst_x, dst_y, true)
     {
         return Some((dst_x, dst_y, true));
@@ -128,8 +135,23 @@ fn bfs_hop(
     let total = (tmw as usize) * (tmh as usize);
     let start_idx = (sy as usize) * (tmw as usize) + (sx as usize);
     let goal_idx = (ey as usize) * (tmw as usize) + (ex as usize);
+    let max_px_x = (grid.pxw() - 2).max(TILE_SIZE);
+    let max_px_y = (grid.pxh() - 2).max(TILE_SIZE);
     if start_idx == goal_idx {
         return Some((dst_x, dst_y, true));
+    }
+    // If standing inside a blocked border/wall cell (e.g. Map 65 right-edge spawn), step out into (sx, sy) first.
+    if sx != start_gx || sy != start_gy {
+        let esc_x = ((sx as i16) * TILE_SIZE + 12).clamp(2, max_px_x);
+        let esc_py = if (types[start_idx] & T_TOP) != 0 {
+            (sy as i16) * TILE_SIZE
+        } else {
+            ((sy as i16) + 1) * TILE_SIZE
+        };
+        let esc_y = esc_py.clamp(2, max_px_y);
+        if (esc_x - cur_x).abs() > 4 || (esc_y - cur_y).abs() > 4 {
+            return Some((esc_x, esc_y, false));
+        }
     }
 
     let mut parent = vec![usize::MAX; total];
@@ -174,26 +196,32 @@ fn bfs_hop(
     }
     path.reverse();
 
-    let max_px_x = (grid.pxw() - 2).max(TILE_SIZE);
-    let max_px_y = (grid.pxh() - 2).max(TILE_SIZE);
-    let safe_hop = hop.min(156);
+    let safe_hop = hop.min(120);
+    // Strict orthogonal run-length smoothing: merge consecutive cells along the first step's axis only
+    // so we NEVER cut diagonally through cliff corners (Map 63/65/71 RESET_POINT root cause).
+    let first = path[0];
+    let first_dx = (first % (tmw as usize)) as i32 - sx;
+    let first_dy = (first / (tmw as usize)) as i32 - sy;
     let mut best_i = 0usize;
     for (i, &cell) in path.iter().enumerate() {
-        let cx_tile = (cell % (tmw as usize)) as i16;
-        let cy_tile = (cell / (tmw as usize)) as i16;
-        let px = (cx_tile * TILE_SIZE + 12).clamp(2, max_px_x);
+        let cx_tile = (cell % (tmw as usize)) as i32;
+        let cy_tile = (cell / (tmw as usize)) as i32;
+        if first_dx != 0 && cy_tile != sy {
+            break;
+        }
+        if first_dy != 0 && cx_tile != sx {
+            break;
+        }
+        let px = ((cx_tile as i16) * TILE_SIZE + 12).clamp(2, max_px_x);
         let raw_py = if (types[cell] & T_TOP) != 0 {
-            cy_tile * TILE_SIZE
+            (cy_tile as i16) * TILE_SIZE
         } else {
-            (cy_tile + 1) * TILE_SIZE
+            ((cy_tile as i16) + 1) * TILE_SIZE
         };
         let py = raw_py.clamp(2, max_px_y);
-        if (px - cur_x).abs() <= safe_hop
-            && (py - cur_y).abs() <= safe_hop
-            && is_segment_clear(grid, types, cur_x, cur_y, px, py, block_top)
-        {
+        if (px - cur_x).abs() <= safe_hop && (py - cur_y).abs() <= safe_hop {
             best_i = i;
-        } else if i > 0 {
+        } else {
             break;
         }
     }
@@ -201,6 +229,7 @@ fn bfs_hop(
     if best_i + 1 == path.len()
         && (dst_x - cur_x).abs() <= hop
         && (dst_y - cur_y).abs() <= hop
+        && ((dst_x - cur_x).abs() <= 24 || (dst_y - cur_y).abs() <= 24)
         && is_segment_clear(grid, types, cur_x, cur_y, dst_x, dst_y, block_top)
     {
         return Some((dst_x, dst_y, true));
@@ -254,5 +283,24 @@ mod tests {
         }
         assert!(reached, "failed to reach goal around wall, stopped at ({cx},{cy})");
         assert_eq!((cx, cy), (24, 456));
+    }
+
+    #[test]
+    fn bfs_never_cuts_cliff_corner_diagonally_like_map63() {
+        // Cliff plateau at cols 0..=10 (rows 14..=19 solid), drop shaft at cols 11..=15
+        let tmw = 20u16;
+        let tmh = 20u16;
+        let grid = MapGrid { tmw, tmh, maps: vec![0; (tmw * tmh) as usize] };
+        let mut types = vec![0i32; (tmw * tmh) as usize];
+        for y in 14..20 {
+            for x in 0..=10 {
+                types[y * tmw as usize + x] = T_SOLIDGROUND | T_TOP;
+            }
+        }
+        // Standing on cliff edge (228, 336) going to (276, 432): first hop MUST clear horizontally (dy==0), NOT cut diagonally!
+        let (nx, ny, done) = find_next_hop(&grid, &types, 228, 336, 276, 432, 120).expect("cliff path");
+        assert!(!done);
+        assert_eq!(ny, 336, "must walk horizontally off cliff before dropping, got ({nx},{ny})");
+        assert!(nx > 228, "must move right toward shaft, got ({nx},{ny})");
     }
 }

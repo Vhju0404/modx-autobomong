@@ -325,6 +325,7 @@ pub struct SessionState {
     pub last_exp_ms: i64,
     pub last_power_seen: i64,
     pub reset_point_count: u32,
+    pub last_reset_point_ms: i64,
 }
 
 impl Default for SessionState {
@@ -423,6 +424,7 @@ impl Default for SessionState {
             last_exp_ms: 0,
             last_power_seen: 0,
             reset_point_count: 0,
+            last_reset_point_ms: 0,
         }
     }
 }

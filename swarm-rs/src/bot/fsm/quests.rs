@@ -47,27 +47,45 @@ impl BotFsm {
             self.spot_arrive = now_ms;
             if self.profile.daily_mob_zone_mode == 0 {
                 let others = st.count_other_players();
+                let has_boss = st.others.iter().any(|c| c.char_id < 0 && !c.is_die && c.hp > 0 && c.type_pk == 5);
                 let has_mob_now = st.mobs.iter().any(|m| {
                     !m.is_die && m.hp > 0 && m.status != 0 && m.status != 1 && tpl.map(|t| m.template_id == t).unwrap_or(true)
                 });
-                let crowded = others > 2 || (st.zone_id == 0 && others >= 1);
+                let crowded = others > 2 || (st.zone_id == 0 && (others >= 1 || self.deaths >= 1));
                 let empty_low = !has_mob_now && st.zone_id <= 1 && !((63..=83).contains(&map) && st.zone_id == 1);
-                if crowded || empty_low {
+                if has_boss || crowded || empty_low {
                     self.last_mob_zone_ask_at = now_ms;
                     self.waiting_mob_zone_switch = true;
                     out.push(tx::open_ui_zone());
                     self.set_state(
                         "ZONE",
-                        if crowded { "Khu đông -> tìm khu vắng" } else { "Hết quái -> tìm khu vắng" },
+                        if has_boss { "Có Boss -> đổi khu vắng" } else if crowded { "Khu đông -> tìm khu vắng" } else { "Hết quái -> tìm khu vắng" },
                     );
                     return;
                 }
             }
         }
+        if self.profile.daily_mob_zone_mode == 0
+            && now_ms - self.last_mob_zone_ask_at > 5000
+            && st.others.iter().any(|c| c.char_id < 0 && !c.is_die && c.hp > 0 && c.type_pk == 5)
+        {
+            self.last_mob_zone_ask_at = now_ms;
+            self.waiting_mob_zone_switch = true;
+            out.push(tx::open_ui_zone());
+            self.set_state("ZONE", "Boss vừa ra -> né sang khu khác");
+            return;
+        }
         if pick_gold && self.try_pick_gold(st, world, now_ms, false, out) {
             return;
         }
-        let target = st.mobs.iter().filter(|m| !m.is_die && m.hp > 0 && m.status != 0 && m.status != 1 && tpl.map(|t| m.template_id == t).unwrap_or(true))
+        let target = st.mobs.iter().filter(|m| {
+            !m.is_die
+                && m.hp > 0
+                && m.status != 0
+                && m.status != 1
+                && tpl.map(|t| m.template_id == t).unwrap_or(true)
+                && self.mob_ignore_until.get(&m.mob_id).copied().unwrap_or(0) <= now_ms
+        })
             .min_by_key(|m| (st.cx - m.x).abs() + (st.cy - m.y).abs())
             .cloned();
         if let Some(m) = target {

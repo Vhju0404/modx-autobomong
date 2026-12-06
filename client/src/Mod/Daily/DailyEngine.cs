@@ -204,16 +204,20 @@ namespace Mod.Daily
         {
             if (string.IsNullOrEmpty(text) || !Profile.DailyEnabled || Role != ROLE_QUEST) return;
             string fo = DailyMobDb.FoldVietnamese(text);
-            bool matchKw = fo.Contains("nhiemvuhangngay", StringComparison.Ordinal) || fo.Contains("bomong", StringComparison.Ordinal) ||
-                (QuestType != DailyMobDb.T_NONE && ((fo.Contains("nhat", StringComparison.Ordinal) && fo.Contains("vang", StringComparison.Ordinal)) ||
-                 fo.Contains("antrom", StringComparison.Ordinal) || fo.Contains("danhbai", StringComparison.Ordinal) ||
-                 (QuestType == DailyMobDb.T_MOB && (fo.Contains("ha", StringComparison.Ordinal) || fo.Contains("tieudiet", StringComparison.Ordinal))) ||
-                 (QuestType == DailyMobDb.T_KILL && fo.Contains("nguoi", StringComparison.Ordinal))));
+            long[] fr = DailyMobDb.ParseFraction(text);
+            Match pm = PercentRegex.Match(text);
+            bool isDailyBanner = fo.Contains("nhiemvuhangngay", StringComparison.Ordinal) || fo.Contains("bomong", StringComparison.Ordinal);
+            bool hasProgressSignal = fr != null || pm.Success || fo.Contains("hoanthanh", StringComparison.Ordinal);
+            bool matchKw = isDailyBanner ||
+                (QuestType != DailyMobDb.T_NONE && hasProgressSignal &&
+                 ((fo.Contains("nhat", StringComparison.Ordinal) && fo.Contains("vang", StringComparison.Ordinal)) ||
+                  fo.Contains("antrom", StringComparison.Ordinal) || fo.Contains("danhbai", StringComparison.Ordinal) ||
+                  (QuestType == DailyMobDb.T_MOB && (fo.Contains("ha", StringComparison.Ordinal) || fo.Contains("tieudiet", StringComparison.Ordinal))) ||
+                  (QuestType == DailyMobDb.T_KILL && fo.Contains("nguoi", StringComparison.Ordinal))));
             if (!matchKw || string.Equals(text, _lastProgressText, StringComparison.Ordinal)) return;
             _lastProgressText = text;
             long now = Environment.TickCount64;
 
-            long[] fr = DailyMobDb.ParseFraction(text);
             if (fr != null && (QuestType != DailyMobDb.T_KILL || fo.Contains("nguoi", StringComparison.Ordinal) || fo.Contains("danhbai", StringComparison.Ordinal)))
             {
                 ProgDone = fr[0];
@@ -230,7 +234,6 @@ namespace Mod.Daily
                     if (ProgDone < 0) ProgDone = 0;
                     if (ProgDone > ProgNeed) ProgDone = ProgNeed;
                 }
-                Match pm = PercentRegex.Match(text);
                 if (pm.Success && int.TryParse(pm.Groups[1].Value, out int pct) && pct >= 0 && pct <= 100)
                 {
                     if (ProgNeed <= 0) ProgNeed = 100;
@@ -239,6 +242,20 @@ namespace Mod.Daily
                 }
             }
             LogDaily("Tiến độ: " + OneLine(text));
+            if ((_state == S_IDLE || (_state == S_NPC && _goal == G_ACCEPT)) && isDailyBanner)
+            {
+                if (fo.Contains("nhiemvudahoanthanh", StringComparison.Ordinal) || (fr != null && fr[1] > 0 && fr[0] >= fr[1]))
+                {
+                    OnQuestComplete(now);
+                    return;
+                }
+                if (DailyMobDb.ClassifyQuestText(fo) != DailyMobDb.T_NONE)
+                {
+                    MapRouter.Instance.Cancel();
+                    OnQuestTextReceived(text, fo, now);
+                    return;
+                }
+            }
             if (_state == S_DO && ProgNeed > 0 && ProgDone >= ProgNeed)
                 OnQuestComplete(now);
         }
@@ -566,6 +583,7 @@ namespace Mod.Daily
             if (_complete && _state == S_NPC && _goal == G_CLAIM) return;
             _complete = true;
             LeaveQuest();
+            MapRouter.Instance.Cancel();
             StartTalk(G_CLAIM, now);
         }
 

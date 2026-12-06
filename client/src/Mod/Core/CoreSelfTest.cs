@@ -103,7 +103,7 @@ namespace Mod.Core
             var rightPt = MapRouter.ComputePortalTarget(1176, 200, 1200, 360, false, false, 1200, 360);
             var airPt = MapRouter.ComputePortalTarget(500, 40, 560, 120, false, false, 1200, 360);
             check("MapRouter vat ly cong mep trai/phai & cong treo cao",
-                leftPt.x == 20 && rightPt.x == 1180 && airPt.y == 80 && airPt.y >= 40 && airPt.y <= 120);
+                leftPt.x == 20 && leftPt.y == 280 && rightPt.x == 1180 && airPt.y == 80 && airPt.y >= 40 && airPt.y <= 120);
 
             // 10. GameOps.ComputeStep chia buoc toi da 180px & hoi tu
             int cx = 100, cy = 300, hops = 0;
@@ -271,8 +271,13 @@ namespace Mod.Core
                 new[] { "Về chỗ cũ", "Về nhà", "Trạm tàu vũ trụ" },
                 new[] { "", "", "Trái đất" },
                 fakeMaps, 2, 99, 47, 12, world, 1000, out int shortcutLand);
-            check("MapCapsule giai ma -91 + chon diem dap rut gon tuyen",
-                capResolveOk && directIdx == 4 && directLand == 47 && shortcutIdx == 2 && shortcutLand == 24);
+            fakeMaps[109] = "Rừng băng";
+            int coldBlockedIdx = MapCapsule.SelectBestCapsuleIndex(
+                new[] { "Về chỗ cũ", "Rừng băng" },
+                new[] { "", "Hành tinh Cold" },
+                fakeMaps, 2, 64, 74, 15, world, 1000, out _, 31);
+            check("MapCapsule giai ma -91 + chon diem dap rut gon tuyen + ne Cold khi di Nappa",
+                capResolveOk && directIdx == 4 && directLand == 47 && shortcutIdx == 2 && shortcutLand == 24 && coldBlockedIdx == -1);
 
             // 21. SessionGuard.EvaluateResourceGate: che do hien cua so cho tai du lieu, che do an bo qua ngay
             bool resGateOk = SessionGuard.EvaluateResourceGate(false, false, false, false, true, 0, 0) == 0
@@ -299,7 +304,7 @@ namespace Mod.Core
             var sky0 = MapRouter.ComputePortalTarget(1060, 0, 1108, 24, false, false, 1200, 360, 0);
             var sky1 = MapRouter.ComputePortalTarget(1060, 0, 1108, 24, false, false, 1200, 360, 1);
             var sky2 = MapRouter.ComputePortalTarget(1060, 0, 1108, 24, false, false, 1200, 360, 2);
-            bool probeOk = p0.x == 20 && p0.y == 336 && p1.x == 12 && p1.y == 298 && p2.x == 10 && p2.y == 324
+            bool probeOk = p0.x == 20 && p0.y == 298 && p1.x == 20 && p1.y == 336 && p2.x == 12 && p2.y == 262
                 && sky0.y == 12 && sky1.y == 22 && sky2.y == 2;
             check("Managed canvas layout + windowWidth/Height + MapRouter portal probe", layoutOk && winJsonOk && probeOk);
 
@@ -345,6 +350,29 @@ namespace Mod.Core
                 if (pdone) { bfsDone = true; break; }
             }
             check("TilePathfinder BFS vuot tuong cao Map 71 <=180px & khong cat tuong", bfsOk && bfsDone && pcx == 24 && pcy == 456);
+
+            // 25. Hoi quy Map 63: TilePathfinder khong cat cheo goc vach da (chi merge truc X hoac Y)
+            const int cw = 20, ch = 22;
+            int[] ctypes = new int[cw * ch];
+            for (int x = 0; x <= 9; x++)
+                for (int y = 14; y < ch; y++)
+                    ctypes[y * cw + x] = TileMap.T_SOLIDGROUND | TileMap.T_TOP;
+            for (int x = 10; x < cw; x++) ctypes[18 * cw + x] = TileMap.T_TOP | TileMap.T_SOLIDGROUND;
+            bool cliffOk = TilePathfinder.TryComputeNextHop(cw, ch, ctypes, 228, 336, 400, 432, 144, out int cnx, out int cny, out bool cdone)
+                && !cdone && System.Math.Abs(cny - 336) <= 24 && cnx > 228;
+            check("Hoi quy Map 63: BFS di ngang ra khoi mep vach truoc khi xuong, khong cat cheo", cliffOk);
+
+            // 26. Hoi quy chong kick Map 63 (Visible C#): SuspendPhysics + ResetPoint backoff + ComputeClampedHop <= 96px
+            GameOps.ResetMapMoveCounters();
+            GameOps.SuspendPhysicsFor(260L, 1000L);
+            bool physHoldOk = GameOps.IsPhysicsSuspended(1150L) && !GameOps.IsPhysicsSuspended(1300L);
+            GameOps.NotifyResetPoint();
+            bool rpSettleOk = GameOps.ResetPointCountOnMap == 1 && !GameOps.IsPhysicsSuspended(1150L);
+            GameOps.ResetMapMoveCounters();
+            var hop96 = GameOps.ComputeClampedHop(828, 144, 20, 336, 96, 1200, 600);
+            bool hopClampOk = !hop96.arrived && hop96.nx == 732 && hop96.ny == 240;
+            check("Hoi quy Map 63 Visible: SuspendPhysics chong roi sawtooth + ResetPoint + hop <=96px",
+                physHoldOk && rpSettleOk && hopClampOk);
         }
     }
 }

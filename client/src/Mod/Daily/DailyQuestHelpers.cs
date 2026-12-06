@@ -215,6 +215,18 @@ namespace Mod.Daily
             return best;
         }
 
+        private static bool HasHostileBossInZone(Char me)
+        {
+            if (me == null || GameScr.vCharInMap == null) return false;
+            for (int i = 0; i < GameScr.vCharInMap.size(); i++)
+            {
+                Char c = GameScr.vCharInMap.elementAt(i) as Char;
+                if (c != null && c != me && c.charID < 0 && !c.isDie && c.cHP > 0 && c.cTypePk == 5)
+                    return true;
+            }
+            return false;
+        }
+
         private static int CountOtherPlayers(Char me)
         {
             if (me == null || GameScr.vCharInMap == null) return 0;

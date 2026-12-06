@@ -215,11 +215,19 @@ pub fn select_best_capsule_index(
     let mut best: Option<(usize, u16)> = None;
     let mut best_total = if walk_steps > 0 { walk_steps } else { usize::MAX };
 
+    let goal_in_cold = (105..=110).contains(&goal_map);
+    let goal_in_future = (92..=103).contains(&goal_map);
     for (idx, (m_name, p_name)) in entries.iter().enumerate() {
         let Some(land) = resolve_capsule_map_id(m_name, p_name, tile_map_names, gender) else {
             continue;
         };
         if land == cur_map {
+            continue;
+        }
+        if !goal_in_cold && (105..=110).contains(&land) {
+            continue;
+        }
+        if !goal_in_future && (92..=103).contains(&land) {
             continue;
         }
         let total = if land == goal_map {
@@ -228,6 +236,9 @@ pub fn select_best_capsule_index(
             let Some(tail) = graph.find_path_with_task(land, goal_map, gender, task_id, penalties, now_ms) else {
                 continue;
             };
+            if tail.iter().any(|e| e.cost >= 200) {
+                continue;
+            }
             1 + tail.len()
         };
         if total < best_total {
@@ -279,5 +290,13 @@ mod tests {
         ];
         let via_station = select_best_capsule_index(&entries_no_direct, &maps, 2, 31, 99, 47, 12, &graph, &pen, 1000);
         assert_eq!(via_station, Some((1, 24)));
+
+        // Never jump into Cold (109) when traveling to Nappa (74)
+        maps[109] = "Rừng băng".into();
+        let entries_cold = vec![
+            ("Về chỗ cũ".into(), "".into()),
+            ("Rừng băng".into(), "Hành tinh Cold".into()),
+        ];
+        assert_eq!(select_best_capsule_index(&entries_cold, &maps, 2, 31, 64, 74, 15, &graph, &pen, 1000), None);
     }
 }

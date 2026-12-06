@@ -59,9 +59,17 @@ namespace Mod.Core
                 return false;
 
             int hop = System.Math.Clamp(maxHopPx, 48, 200);
-            int dx = dstX - curX;
-            int dy = dstY - curY;
-            if (System.Math.Abs(dx) <= hop && System.Math.Abs(dy) <= hop
+            int dx = System.Math.Abs(dstX - curX);
+            int dy = System.Math.Abs(dstY - curY);
+            if (dx <= 4 && dy <= 4)
+            {
+                nextX = dstX;
+                nextY = dstY;
+                reachedDest = true;
+                return true;
+            }
+            bool isAxisOrTiny = dx <= 16 || dy <= 16 || (dx <= 24 && dy <= 24);
+            if (isAxisOrTiny && dx <= hop && dy <= hop
                 && IsSegmentClear(tmw, tmh, types, curX, curY, dstX, dstY, blockTop: true))
             {
                 nextX = dstX;
@@ -89,6 +97,7 @@ namespace Mod.Core
             int goalGx = System.Math.Clamp(dstX / TileSize, 0, tmw - 1);
             int goalGy = System.Math.Clamp(System.Math.Max(0, dstY - 1) / TileSize, 0, tmh - 1);
 
+            int rawStartGx = startGx, rawStartGy = startGy;
             if (!FindNearestOpenCell(tmw, tmh, types, startGx, startGy, blockTop, out startGx, out startGy))
                 return false;
             if (!FindNearestOpenCell(tmw, tmh, types, goalGx, goalGy, blockTop, out goalGx, out goalGy))
@@ -97,12 +106,27 @@ namespace Mod.Core
             int total = tmw * tmh;
             int startIdx = startGy * tmw + startGx;
             int goalIdx = goalGy * tmw + goalGx;
+            int maxPxX = System.Math.Max(TileSize, tmw * TileSize - 2);
+            int maxPxY = System.Math.Max(TileSize, tmh * TileSize - 2);
             if (startIdx == goalIdx)
             {
                 nextX = dstX;
                 nextY = dstY;
                 reachedDest = true;
                 return true;
+            }
+            if (startGx != rawStartGx || startGy != rawStartGy)
+            {
+                int escX = System.Math.Clamp(startGx * TileSize + 12, 2, maxPxX);
+                int escPy = (types[startIdx] & TileMap.T_TOP) != 0 ? startGy * TileSize : (startGy + 1) * TileSize;
+                int escY = System.Math.Clamp(escPy, 2, maxPxY);
+                if (System.Math.Abs(escX - curX) > 4 || System.Math.Abs(escY - curY) > 4)
+                {
+                    nextX = escX;
+                    nextY = escY;
+                    reachedDest = false;
+                    return true;
+                }
             }
 
             int[] parent = new int[total];
@@ -145,31 +169,30 @@ namespace Mod.Core
             }
             path.Reverse();
 
-            int maxPxX = System.Math.Max(TileSize, tmw * TileSize - 2);
-            int maxPxY = System.Math.Max(TileSize, tmh * TileSize - 2);
-            int safeHop = System.Math.Min(hop, 156);
+            int safeHop = System.Math.Min(hop, 144);
+            int first = path[0];
+            int firstDx = (first % tmw) - startGx;
+            int firstDy = (first / tmw) - startGy;
             int bestIdx = 0;
             for (int i = 0; i < path.Count; i++)
             {
                 int cell = path[i];
                 int cxTile = cell % tmw;
                 int cyTile = cell / tmw;
+                if (firstDx != 0 && cyTile != startGy) break;
+                if (firstDy != 0 && cxTile != startGx) break;
                 int px = System.Math.Clamp(cxTile * TileSize + 12, 2, maxPxX);
                 int rawPy = (types[cell] & TileMap.T_TOP) != 0 ? cyTile * TileSize : (cyTile + 1) * TileSize;
                 int py = System.Math.Clamp(rawPy, 2, maxPxY);
-                if (System.Math.Abs(px - curX) <= safeHop && System.Math.Abs(py - curY) <= safeHop
-                    && IsSegmentClear(tmw, tmh, types, curX, curY, px, py, blockTop))
-                {
+                if (System.Math.Abs(px - curX) <= safeHop && System.Math.Abs(py - curY) <= safeHop)
                     bestIdx = i;
-                }
-                else if (i > 0)
-                {
+                else
                     break;
-                }
             }
 
             if (bestIdx == path.Count - 1
                 && System.Math.Abs(dstX - curX) <= hop && System.Math.Abs(dstY - curY) <= hop
+                && (System.Math.Abs(dstX - curX) <= 24 || System.Math.Abs(dstY - curY) <= 24)
                 && IsSegmentClear(tmw, tmh, types, curX, curY, dstX, dstY, blockTop))
             {
                 nextX = dstX;

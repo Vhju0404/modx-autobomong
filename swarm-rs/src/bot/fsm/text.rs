@@ -59,8 +59,25 @@ impl BotFsm {
                 if self.state == DailyState::DoQuest && a >= b {
                     self.complete = true;
                     self.leave_quest();
+                    self.nav.cancel();
                     self.start_talk(NpcGoal::Claim, now_ms);
                     return;
+                }
+                if (self.state == DailyState::Idle || (self.state == DailyState::Npc && self.goal == NpcGoal::Accept))
+                    && f.contains("nhiemvuhangngay")
+                {
+                    if a >= b {
+                        self.complete = true;
+                        self.leave_quest();
+                        self.nav.cancel();
+                        self.start_talk(NpcGoal::Claim, now_ms);
+                        return;
+                    }
+                    if classify_quest(&f) != QuestKind::None {
+                        self.nav.cancel();
+                        self.on_quest_text(st, world, raw, &f, now_ms);
+                        return;
+                    }
                 }
             }
         }
@@ -97,6 +114,7 @@ impl BotFsm {
             }
             self.complete = true;
             self.leave_quest();
+            self.nav.cancel();
             self.start_talk(NpcGoal::Claim, now_ms);
             return;
         }

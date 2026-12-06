@@ -172,6 +172,10 @@ pub struct BotFsm {
     pending_zone_switch: Option<i8>,
     pending_captcha_answer: Option<String>,
     captcha_char_at: i64,
+    mob_track_id: Option<u8>,
+    mob_track_hp: i64,
+    mob_stale_hits: u8,
+    mob_ignore_until: HashMap<u8, i64>,
     rng_seed: u64,
 }
 
@@ -300,6 +304,10 @@ impl BotFsm {
             pending_zone_switch: None,
             pending_captcha_answer: None,
             captcha_char_at: 0,
+            mob_track_id: None,
+            mob_track_hp: 0,
+            mob_stale_hits: 0,
+            mob_ignore_until: HashMap::new(),
             rng_seed: 0x9E37_79B9_7F4A_7C15,
         }
     }
